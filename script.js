@@ -1,10 +1,15 @@
 // =====================================================
 // CONFIGURATION - Gets from config.js
 // =====================================================
-const DEFAULT_WISP = window.SITE_CONFIG?.defaultWisp ?? "wss://wisp-js-zls4.onrender.com/wisp/";
+const LEGACY_DEFAULT_WISP = "wss://wisp-js-zls4.onrender.com/wisp/";
+const DEFAULT_WISP = window.SITE_CONFIG?.defaultWisp ?? "wss://anura.pro/";
 const WISP_SERVERS = [
   {
-    name: "Default Wisp",
+    name: "Anura (Default)",
+    url: "wss://anura.pro/"
+  },
+  {
+    name: "Default Wisp (Render)",
     url: "wss://wisp-js-zls4.onrender.com/wisp/"
   },
   {
@@ -22,8 +27,15 @@ const SCRAMJET_CORE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramje
 const SCRAMJET_WASM_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet@2.1.0/dist/scramjet.wasm";
 const SCRAMJET_INJECT_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet-controller@0.1.0/dist/controller.inject.js";
 
-// Initialize default proxy server if not set
-if (!localStorage.getItem("proxServer")) {
+// Make Anura the default for new users and migrate previous built-in selections.
+// Custom Wisp URLs are preserved.
+const savedWisp = localStorage.getItem("proxServer");
+const PREVIOUS_BUILTIN_WISPS = [
+    LEGACY_DEFAULT_WISP,
+    "wss://my-wisp-iy59.onrender.com/wisp/",
+    "wss://worker.lucas0li0825.workers.dev/wisp/"
+];
+if (!savedWisp || PREVIOUS_BUILTIN_WISPS.includes(savedWisp)) {
     localStorage.setItem("proxServer", DEFAULT_WISP);
 }
 
