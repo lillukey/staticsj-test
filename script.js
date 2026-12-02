@@ -1,25 +1,26 @@
 // =====================================================
 // CONFIGURATION - Gets from config.js
 // =====================================================
-const LEGACY_DEFAULT_WISP = "wss://wisp-js-zls4.onrender.com/wisp/";
-const DEFAULT_WISP = window.SITE_CONFIG?.defaultWisp ?? "wss://anura.pro/";
+const CLOUDFLARE_WISP = "wss://worker.lucas0li0825.workers.dev/wisp/";
+const RENDER_FALLBACK_WISP = "wss://wisp-js-zls4.onrender.com/wisp/";
+const ANURA_WISP = "wss://anura.pro/";
+const DEFAULT_WISP = window.SITE_CONFIG?.defaultWisp ?? CLOUDFLARE_WISP;
 const WISP_SERVERS = [
   {
-    name: "Anura (Default)",
-    url: "wss://anura.pro/"
+    name: "Cloudflare (Primary)",
+    url: CLOUDFLARE_WISP
   },
   {
-    name: "Default Wisp (Render)",
-    url: "wss://wisp-js-zls4.onrender.com/wisp/"
+    name: "Default Wisp (Render Fallback)",
+    url: RENDER_FALLBACK_WISP
   },
   {
     name: "Alternative Render Server",
     url: "wss://my-wisp-iy59.onrender.com/wisp/"
   },
   {
-    name: "Cloudflare Backup",
-    url: "wss://worker.lucas0li0825.workers.dev/wisp/",
-    manualOnly: true
+    name: "Anura",
+    url: ANURA_WISP
   }
 ];
 const LIBCURL_MODULE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/libcurl-transport@2.0.6/dist/index.mjs";
@@ -27,9 +28,12 @@ const SCRAMJET_CORE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramje
 const SCRAMJET_WASM_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet@2.1.0/dist/scramjet.wasm";
 const SCRAMJET_INJECT_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet-controller@0.1.0/dist/controller.inject.js";
 
-// Set Anura as the default only when no server has ever been selected.
-// Never overwrite a user's saved server choice during page startup.
-if (!localStorage.getItem("proxServer")) {
+// Move users from the previous Anura default to Cloudflare, but preserve
+// any server choice they explicitly saved in the settings.
+const savedWisp = localStorage.getItem("proxServer");
+const usingOldDefault = savedWisp === ANURA_WISP &&
+    localStorage.getItem("wispManualSelection") !== "true";
+if (!savedWisp || usingOldDefault) {
     localStorage.setItem("proxServer", DEFAULT_WISP);
 }
 
@@ -129,7 +133,10 @@ async function initializeWithBestServer() {
     // An explicit user selection always takes priority over startup auto-selection.
     // Auto-selection resumes only when the user enables it in settings.
     const selectedServer = getAllWispServers().find(s => s.url === currentUrl);
-    if (!autoswitch || manuallySelected || selectedServer?.manualOnly || allServers.length <= 1) return;
+    // Keep Cloudflare as the primary relay; request-level failover handles
+    // destination-specific TCP failures more accurately than a WebSocket ping.
+    if (!autoswitch || manuallySelected || selectedServer?.manualOnly ||
+        currentUrl === CLOUDFLARE_WISP || allServers.length <= 1) return;
     const currentCheck = await pingWispServer(currentUrl, 2000);
 
     if (currentCheck.success) {
@@ -153,6 +160,7 @@ async function initializeWithBestServer() {
 // =====================================================
 let sharedScramjet = null;   // Scramjet 2.x Controller shared by browser tabs
 let LibcurlClient = null;
+let FallbackLibcurlClient = null;
 let swRegistration = null;
 
 let tabs = [];
@@ -164,7 +172,9 @@ let nextTabId = 1;
 // =====================================================
 async function loadTransportModule() {
     if (LibcurlClient) return LibcurlClient;
-    const module = await import(LIBCURL_MODULE_URL);
+    // The query string creates a separate ESM module instance. The transport
+    // bundle embeds libcurl.js, so the fallback gets an independent Wisp setting.
+    const module = await import(`${LIBCURL_MODULE_URL}?runtime=primary`);
     LibcurlClient = module.default;
     if (typeof LibcurlClient !== "function") {
         throw new Error("The Scramjet 2.x Libcurl transport module did not export its default client.");
@@ -172,10 +182,236 @@ async function loadTransportModule() {
     return LibcurlClient;
 }
 
-async function setupTransport(wispUrl) {
+async function loadFallbackTransportModule() {
+    if (FallbackLibcurlClient) return FallbackLibcurlClient;
+    const module = await import(`${LIBCURL_MODULE_URL}?runtime=render-fallback`);
+    FallbackLibcurlClient = module.default;
+    if (typeof FallbackLibcurlClient !== "function") {
+        throw new Error("The fallback Libcurl transport module did not export its default client.");
+    }
+    return FallbackLibcurlClient;
+}
+
+class WispFailoverTransport {
+    constructor(primary, primaryUrl, fallbackUrl) {
+        this.primary = primary;
+        this.primaryUrl = primaryUrl;
+        this.fallbackUrl = fallbackUrl;
+        this.primaryReady = null;
+        this.fallbackPromise = null;
+    }
+
+    init() {
+        if (!this.primaryReady) {
+            this.primaryReady = Promise.resolve().then(() => this.primary.init());
+        }
+        return this.primaryReady;
+    }
+
+    async getFallback() {
+        if (!this.fallbackPromise) {
+            this.fallbackPromise = (async () => {
+                const FallbackClient = await loadFallbackTransportModule();
+                const client = new FallbackClient({ wisp: this.fallbackUrl });
+                await client.init();
+                console.info("[StatSJ failover] Render fallback transport ready:", this.fallbackUrl);
+                return client;
+            })();
+            this.fallbackPromise.catch(error => {
+                console.warn("[StatSJ failover] Could not initialize Render fallback:", error);
+            });
+        }
+        return this.fallbackPromise;
+    }
+
+    async meta(...args) {
+        await this.init();
+        return this.primary.meta(...args);
+    }
+
+    async request(remote, method, body, headers, signal) {
+        try {
+            await this.init();
+            return await this.primary.request(remote, method, body, headers, signal);
+        } catch (primaryError) {
+            if (signal?.aborted) throw primaryError;
+
+            try {
+                const fallback = await this.getFallback();
+                console.warn(
+                    `[StatSJ failover] ${remote.hostname} failed through Cloudflare; retrying this request through Render.`,
+                    primaryError
+                );
+                const response = await fallback.request(remote, method, body, headers, signal);
+                console.info(`[StatSJ failover] ${remote.hostname} succeeded through Render.`);
+                return response;
+            } catch (fallbackError) {
+                const combinedError = new Error(
+                    `Request to ${remote.hostname} failed through both Wisp relays.`
+                );
+                combinedError.cause = fallbackError;
+                combinedError.primaryError = primaryError;
+                throw combinedError;
+            }
+        }
+    }
+
+    connect(url, protocols, requestHeaders, onopen, onmessage, onclose, onerror) {
+        let activePair = null;
+        let activeAttempt = 0;
+        let opened = false;
+        let closed = false;
+        let fallbackStarted = false;
+        let failureReported = false;
+        let connectTimer = null;
+        const pendingData = [];
+
+        const reportFailure = error => {
+            if (failureReported || closed) return;
+            failureReported = true;
+            onerror(String(error || "Wisp WebSocket connection failed."));
+        };
+
+        const startFallback = reason => {
+            if (closed || opened || fallbackStarted) return;
+            fallbackStarted = true;
+            clearTimeout(connectTimer);
+
+            const previousPair = activePair;
+            activePair = null;
+            activeAttempt++; // Ignore late events from the primary socket.
+            try {
+                previousPair?.[1](1011, "Primary Wisp failed; trying Render");
+            } catch {}
+
+            console.warn(
+                "[StatSJ failover] WebSocket connection failed through Cloudflare; trying Render.",
+                reason
+            );
+
+            this.getFallback().then(fallback => {
+                if (!closed) startAttempt(fallback, true);
+            }).catch(error => {
+                reportFailure(`Cloudflare failed and Render fallback could not start: ${error}`);
+            });
+        };
+
+        const startAttempt = (client, isFallback) => {
+            const attemptId = ++activeAttempt;
+            try {
+                const pair = client.connect(
+                    url,
+                    protocols,
+                    requestHeaders,
+                    (protocol, extensions) => {
+                        if (closed || attemptId !== activeAttempt) return;
+                        opened = true;
+                        clearTimeout(connectTimer);
+                        onopen(protocol, extensions);
+                        for (const data of pendingData.splice(0)) {
+                            try {
+                                pair[0](data);
+                            } catch (error) {
+                                onerror(String(error));
+                            }
+                        }
+                    },
+                    data => {
+                        if (!closed && attemptId === activeAttempt) onmessage(data);
+                    },
+                    (code, reason) => {
+                        if (closed || attemptId !== activeAttempt) return;
+                        clearTimeout(connectTimer);
+                        if (!opened && !isFallback) {
+                            startFallback(reason || "Primary socket closed before opening");
+                            return;
+                        }
+                        if (!opened && isFallback) {
+                            reportFailure(reason || "Render fallback closed before opening");
+                        }
+                        onclose(code, reason);
+                    },
+                    error => {
+                        if (closed || attemptId !== activeAttempt) return;
+                        if (!opened && !isFallback) {
+                            startFallback(error || "Primary socket failed before opening");
+                            return;
+                        }
+                        if (!opened && isFallback) {
+                            reportFailure(error || "Render fallback failed before opening");
+                            return;
+                        }
+                        onerror(error);
+                    }
+                );
+
+                activePair = pair;
+                connectTimer = setTimeout(() => {
+                    if (closed || opened || attemptId !== activeAttempt) return;
+                    if (!isFallback) {
+                        startFallback("Cloudflare WebSocket connection timed out");
+                    } else {
+                        reportFailure("Render fallback WebSocket connection timed out");
+                        try {
+                            activePair?.[1](1011, "Render fallback timed out");
+                        } catch {}
+                    }
+                }, isFallback ? 15000 : 12000);
+            } catch (error) {
+                if (!isFallback) startFallback(error);
+                else reportFailure(error);
+            }
+        };
+
+        this.init().then(() => {
+            if (!closed) startAttempt(this.primary, false);
+        }).catch(error => {
+            startFallback(error);
+        });
+
+        return [
+            data => {
+                if (closed) return;
+                if (opened && activePair) {
+                    activePair[0](data);
+                } else {
+                    pendingData.push(data);
+                }
+            },
+            (code, reason) => {
+                if (closed) return;
+                closed = true;
+                clearTimeout(connectTimer);
+                pendingData.length = 0;
+                try {
+                    activePair?.[1](code, reason);
+                } catch {}
+            }
+        ];
+    }
+}
+
+async function createWispTransport(wispUrl) {
     const Client = await loadTransportModule();
+    const primary = new Client({ wisp: wispUrl });
+
+    // The Cloudflare Worker cannot open TCP sockets to Cloudflare-owned IP
+    // ranges. Retry only requests that fail at the transport layer through
+    // Render, leaving other requests on Cloudflare.
+    if (wispUrl === CLOUDFLARE_WISP) {
+        return new WispFailoverTransport(
+            primary,
+            CLOUDFLARE_WISP,
+            RENDER_FALLBACK_WISP
+        );
+    }
+    return primary;
+}
+
+async function setupTransport(wispUrl) {
     if (!sharedScramjet) throw new Error("Scramjet Controller has not been initialized.");
-    sharedScramjet.setTransport(new Client({ wisp: wispUrl }));
+    const transport = await createWispTransport(wispUrl);
+    sharedScramjet.setTransport(transport);
     console.info("[StatSJ transport] Libcurl transport configured:", wispUrl);
 }
 
@@ -191,11 +427,11 @@ async function getSharedScramjet(serviceWorker) {
         throw new Error("Scramjet core did not expose defaultConfigDev. Check scramjet.js.");
     }
 
-    const Client = await loadTransportModule();
     const wispUrl = localStorage.getItem("proxServer") ?? DEFAULT_WISP;
+    const transport = await createWispTransport(wispUrl);
     sharedScramjet = new Controller({
         serviceworker: serviceWorker,
-        transport: new Client({ wisp: wispUrl }),
+        transport,
         config: {
             prefix: getBasePath() + "scramjet/",
             scramjetPath: SCRAMJET_CORE_URL,
