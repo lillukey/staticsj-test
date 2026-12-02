@@ -4,23 +4,19 @@
 const CLOUDFLARE_WISP = "wss://worker.lucas0li0825.workers.dev/wisp/";
 const RENDER_FALLBACK_WISP = "wss://wisp-js-zls4.onrender.com/wisp/";
 const ANURA_WISP = "wss://anura.pro/";
-const DEFAULT_WISP = window.SITE_CONFIG?.defaultWisp ?? CLOUDFLARE_WISP;
+const DEFAULT_WISP = ANURA_WISP;
 const WISP_SERVERS = [
   {
-    name: "Cloudflare (Primary)",
-    url: CLOUDFLARE_WISP
+    name: "Anura (Default)",
+    url: ANURA_WISP
   },
   {
-    name: "Default Wisp (Render Fallback)",
-    url: RENDER_FALLBACK_WISP
+    name: "Cloudflare + Render (Automatic Failover)",
+    url: CLOUDFLARE_WISP
   },
   {
     name: "Alternative Render Server",
     url: "wss://my-wisp-iy59.onrender.com/wisp/"
-  },
-  {
-    name: "Anura",
-    url: ANURA_WISP
   }
 ];
 const LIBCURL_MODULE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/libcurl-transport@2.0.6/dist/index.mjs";
@@ -30,7 +26,7 @@ const SCRAMJET_INJECT_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scram
 
 // Apply the Cloudflare-primary / Render-fallback setup once. Migrate old
 // built-in selections, but preserve custom Wisp URLs and future manual choices.
-const WISP_FAILOVER_CONFIG_VERSION = "cf-render-per-request-v1";
+const WISP_FAILOVER_CONFIG_VERSION = "anura-default-cf-render-option-v2";
 const previousBuiltInWisps = [
     ANURA_WISP,
     CLOUDFLARE_WISP,
