@@ -270,13 +270,14 @@ class WispFailoverTransport {
         signal?.addEventListener("abort", abortFromCaller, { once: true });
 
         let requestTimer;
+        const requestTimeout = preferredRoute === "cloudflare" ? 5000 : 2500;
         try {
             await this.init();
             const timeout = new Promise((_, reject) => {
                 requestTimer = setTimeout(() => {
                     primaryController.abort();
-                    reject(new Error("Cloudflare destination check timed out after 2500ms."));
-                }, 2500);
+                    reject(new Error(`Cloudflare destination check timed out after ${requestTimeout}ms.`));
+                }, requestTimeout);
             });
             const response = await Promise.race([
                 this.primary.request(remote, method, body, headers, primaryController.signal),
