@@ -28,13 +28,21 @@ const SCRAMJET_CORE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramje
 const SCRAMJET_WASM_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet@2.1.0/dist/scramjet.wasm";
 const SCRAMJET_INJECT_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet-controller@0.1.0/dist/controller.inject.js";
 
-// Move users from the previous Anura default to Cloudflare, but preserve
-// any server choice they explicitly saved in the settings.
-const savedWisp = localStorage.getItem("proxServer");
-const usingOldDefault = savedWisp === ANURA_WISP &&
-    localStorage.getItem("wispManualSelection") !== "true";
-if (!savedWisp || usingOldDefault) {
-    localStorage.setItem("proxServer", DEFAULT_WISP);
+// Apply the Cloudflare-primary / Render-fallback setup once. Migrate old
+// built-in selections, but preserve custom Wisp URLs and future manual choices.
+const WISP_FAILOVER_CONFIG_VERSION = "cf-render-per-request-v1";
+const previousBuiltInWisps = [
+    ANURA_WISP,
+    CLOUDFLARE_WISP,
+    RENDER_FALLBACK_WISP,
+    "wss://my-wisp-iy59.onrender.com/wisp/"
+];
+if (localStorage.getItem("wispFailoverConfig") !== WISP_FAILOVER_CONFIG_VERSION) {
+    const savedWisp = localStorage.getItem("proxServer");
+    if (!savedWisp || previousBuiltInWisps.includes(savedWisp)) {
+        localStorage.setItem("proxServer", DEFAULT_WISP);
+    }
+    localStorage.setItem("wispFailoverConfig", WISP_FAILOVER_CONFIG_VERSION);
 }
 
 // =====================================================
@@ -199,6 +207,10 @@ class WispFailoverTransport {
         this.fallbackUrl = fallbackUrl;
         this.primaryReady = null;
         this.fallbackPromise = null;
+    }
+
+    get ready() {
+        return Boolean(this.primary?.ready);
     }
 
     init() {
