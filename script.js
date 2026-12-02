@@ -94,8 +94,7 @@ const previousBuiltInWisps = [
     CLOUDFLARE_WISP,
     FASTWISP_FALLBACK_WISP,
     WISP_JS_ALTERNATIVE,
-    MY_WISP_ALTERNATIVE,
-    "wss://my-wisp-iy59.onrender.com/wisp/"
+    MY_WISP_ALTERNATIVE
 ];
 if (localStorage.getItem("wispFailoverConfig") !== WISP_FAILOVER_CONFIG_VERSION) {
     const savedWisp = localStorage.getItem("proxServer");
