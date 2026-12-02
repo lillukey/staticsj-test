@@ -27,15 +27,9 @@ const SCRAMJET_CORE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramje
 const SCRAMJET_WASM_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet@2.1.0/dist/scramjet.wasm";
 const SCRAMJET_INJECT_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet-controller@0.1.0/dist/controller.inject.js";
 
-// Make Anura the default for new users and migrate previous built-in selections.
-// Custom Wisp URLs are preserved.
-const savedWisp = localStorage.getItem("proxServer");
-const PREVIOUS_BUILTIN_WISPS = [
-    LEGACY_DEFAULT_WISP,
-    "wss://my-wisp-iy59.onrender.com/wisp/",
-    "wss://worker.lucas0li0825.workers.dev/wisp/"
-];
-if (!savedWisp || PREVIOUS_BUILTIN_WISPS.includes(savedWisp)) {
+// Set Anura as the default only when no server has ever been selected.
+// Never overwrite a user's saved server choice during page startup.
+if (!localStorage.getItem("proxServer")) {
     localStorage.setItem("proxServer", DEFAULT_WISP);
 }
 
@@ -129,12 +123,13 @@ async function findBestWispServer(servers, currentUrl) {
 // Proactively check and switch to best server on init
 async function initializeWithBestServer() {
     const autoswitch = localStorage.getItem('wispAutoswitch') !== 'false';
+    const manuallySelected = localStorage.getItem('wispManualSelection') === 'true';
     const allServers = getAutoSwitchServers();
     const currentUrl = localStorage.getItem("proxServer") || DEFAULT_WISP;
-    // Cloudflare is a manually selected backup. Never replace it during startup
-    // health checks, even if its WebSocket ping is slower or temporarily fails.
+    // An explicit user selection always takes priority over startup auto-selection.
+    // Auto-selection resumes only when the user enables it in settings.
     const selectedServer = getAllWispServers().find(s => s.url === currentUrl);
-    if (!autoswitch || selectedServer?.manualOnly || allServers.length <= 1) return;
+    if (!autoswitch || manuallySelected || selectedServer?.manualOnly || allServers.length <= 1) return;
     const currentCheck = await pingWispServer(currentUrl, 2000);
 
     if (currentCheck.success) {
@@ -309,7 +304,7 @@ function createTab(makeActive = true) {
         navigationTimeout: null
     };
 
-    frame.frame.src = getBasePath() + "NT.html?v=20261201-02";
+    frame.frame.src = getBasePath() + "NT.html?v=20261201-03";
 
     frame.frame.addEventListener('load', () => {
         // New Scramjet Frame instances expose their rewritten destination in element.src.
@@ -630,6 +625,7 @@ function renderServerList() {
     toggleContainer.onclick = () => {
         const newState = !isAutoswitch;
         localStorage.setItem('wispAutoswitch', newState);
+        if (newState) localStorage.removeItem('wispManualSelection');
         document.getElementById('autoswitch-toggle').classList.toggle('active', newState);
 
         navigator.serviceWorker.controller?.postMessage({ type: 'config', autoswitch: newState });
@@ -712,6 +708,9 @@ function checkServerHealth(url, element) {
 function setWisp(url) {
     const oldUrl = localStorage.getItem('proxServer');
     localStorage.setItem('proxServer', url);
+    // Remember that this choice was made explicitly; startup health checks
+    // must not silently replace it with Anura or another server.
+    localStorage.setItem('wispManualSelection', 'true');
 
     if (oldUrl !== url) {
         const serverName = getAllWispServers().find(s => s.url === url)?.name ?? 'Custom Server';
