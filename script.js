@@ -31,7 +31,7 @@ const WISP_DESTINATION_CACHE_TTL = 60_000;
 const wispDestinationRouteCache = new Map();
 
 function normalizeWispHostname(hostname) {
-    return String(hostname || "").trim().toLowerCase().replace(/\\.$/, "");
+    return String(hostname || "").trim().toLowerCase().replace(/\.$/, "");
 }
 
 function getRememberedWispRoute(hostname) {
