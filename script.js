@@ -24,6 +24,62 @@ const SCRAMJET_CORE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramje
 const SCRAMJET_WASM_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet@2.1.0/dist/scramjet.wasm";
 const SCRAMJET_INJECT_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet-controller@0.1.0/dist/controller.inject.js";
 
+// Destination routing decisions survive transport recreation and page reloads.
+// Cache is hostname-based because the same host generally has the same relay reachability.
+const WISP_DESTINATION_CACHE_PREFIX = "staticsj:wisp-destination-route:v1:";
+const WISP_DESTINATION_CACHE_TTL = 60_000;
+const wispDestinationRouteCache = new Map();
+
+function normalizeWispHostname(hostname) {
+    return String(hostname || "").trim().toLowerCase().replace(/\\.$/, "");
+}
+
+function getRememberedWispRoute(hostname) {
+    const key = normalizeWispHostname(hostname);
+    if (!key) return null;
+
+    const memoryEntry = wispDestinationRouteCache.get(key);
+    if (memoryEntry) {
+        if (memoryEntry.expiresAt > Date.now()) return memoryEntry.route;
+        wispDestinationRouteCache.delete(key);
+    }
+
+    try {
+        const stored = JSON.parse(localStorage.getItem(WISP_DESTINATION_CACHE_PREFIX + key) || "null");
+        if (stored && stored.expiresAt > Date.now() &&
+            (stored.route === "render" || stored.route === "cloudflare")) {
+            wispDestinationRouteCache.set(key, stored);
+            return stored.route;
+        }
+        localStorage.removeItem(WISP_DESTINATION_CACHE_PREFIX + key);
+    } catch (error) {
+        console.warn("[StatSJ preflight] Could not read destination route cache:", error);
+    }
+    return null;
+}
+
+function rememberWispRoute(hostname, route) {
+    const key = normalizeWispHostname(hostname);
+    if (!key || (route !== "render" && route !== "cloudflare")) return;
+
+    const entry = { route, expiresAt: Date.now() + WISP_DESTINATION_CACHE_TTL };
+    wispDestinationRouteCache.set(key, entry);
+    try {
+        localStorage.setItem(WISP_DESTINATION_CACHE_PREFIX + key, JSON.stringify(entry));
+    } catch (error) {
+        console.warn("[StatSJ preflight] Could not persist destination route cache:", error);
+    }
+}
+
+function forgetWispRoute(hostname) {
+    const key = normalizeWispHostname(hostname);
+    if (!key) return;
+    wispDestinationRouteCache.delete(key);
+    try {
+        localStorage.removeItem(WISP_DESTINATION_CACHE_PREFIX + key);
+    } catch {}
+}
+
 // Apply the Cloudflare-primary / Render-fallback setup once. Migrate old
 // built-in selections, but preserve custom Wisp URLs and future manual choices.
 const WISP_FAILOVER_CONFIG_VERSION = "anura-default-cf-render-option-v2";
@@ -203,9 +259,6 @@ class WispFailoverTransport {
         this.fallbackUrl = fallbackUrl;
         this.primaryReady = null;
         this.fallbackPromise = null;
-        this.destinationRoutes = new Map();
-        this.destinationRouteTtl = 60_000;
-
         // Warm the Render fallback while Cloudflare handles normal traffic.
         // This removes fallback module loading and client initialization from
         // the critical path when a destination fails through Cloudflare.
@@ -247,12 +300,8 @@ class WispFailoverTransport {
     }
 
     async request(remote, method, body, headers, signal) {
-        const hostname = String(remote?.hostname || remote?.host || "").toLowerCase();
-        const cachedRoute = hostname ? this.destinationRoutes.get(hostname) : null;
-        if (cachedRoute && cachedRoute.expiresAt <= Date.now()) {
-            this.destinationRoutes.delete(hostname);
-        }
-        const preferredRoute = hostname ? this.destinationRoutes.get(hostname)?.route : null;
+        const hostname = normalizeWispHostname(remote?.hostname || remote?.host);
+        const preferredRoute = getRememberedWispRoute(hostname);
 
         if (signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
 
@@ -260,7 +309,7 @@ class WispFailoverTransport {
         // skip its known-bad path and go straight to the warmed Render relay.
         if (preferredRoute === "render") {
             const fallback = await this.getFallback();
-            console.info(`[StatSJ preflight] ${hostname}: using cached Render route.`);
+            console.info(`[StatSJ preflight] ${hostname}: persistent cache hit; skipping Cloudflare and using Render.`);
             return fallback.request(remote, method, body, headers, signal);
         }
 
@@ -284,10 +333,7 @@ class WispFailoverTransport {
                 timeout
             ]);
             if (hostname) {
-                this.destinationRoutes.set(hostname, {
-                    route: "cloudflare",
-                    expiresAt: Date.now() + this.destinationRouteTtl
-                });
+                rememberWispRoute(hostname, "cloudflare");
             }
             return response;
         } catch (error) {
@@ -302,10 +348,7 @@ class WispFailoverTransport {
         try {
             const fallback = await this.getFallback();
             if (hostname) {
-                this.destinationRoutes.set(hostname, {
-                    route: "render",
-                    expiresAt: Date.now() + this.destinationRouteTtl
-                });
+                rememberWispRoute(hostname, "render");
             }
             console.warn(
                 `[StatSJ preflight] ${hostname || remote}: Cloudflare did not respond; using Render for 60 seconds.`,
@@ -315,7 +358,7 @@ class WispFailoverTransport {
             console.info(`[StatSJ failover] ${hostname || remote} succeeded through Render.`);
             return response;
         } catch (fallbackError) {
-            if (hostname) this.destinationRoutes.delete(hostname);
+            forgetWispRoute(hostname);
             const combinedError = new Error(
                 `Request to ${hostname || remote} failed through both Wisp relays.`
             );
