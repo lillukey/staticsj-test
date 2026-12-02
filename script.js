@@ -203,6 +203,8 @@ class WispFailoverTransport {
         this.fallbackUrl = fallbackUrl;
         this.primaryReady = null;
         this.fallbackPromise = null;
+        this.destinationRoutes = new Map();
+        this.destinationRouteTtl = 60_000;
 
         // Warm the Render fallback while Cloudflare handles normal traffic.
         // This removes fallback module loading and client initialization from
@@ -245,13 +247,26 @@ class WispFailoverTransport {
     }
 
     async request(remote, method, body, headers, signal) {
-        let primaryError;
+        const hostname = String(remote?.hostname || remote?.host || "").toLowerCase();
+        const cachedRoute = hostname ? this.destinationRoutes.get(hostname) : null;
+        if (cachedRoute && cachedRoute.expiresAt <= Date.now()) {
+            this.destinationRoutes.delete(hostname);
+        }
+        const preferredRoute = hostname ? this.destinationRoutes.get(hostname)?.route : null;
 
-        // A Wisp socket can stay open while its outbound destination connection
-        // stalls. Bound the Cloudflare request wait, then abort it before retrying.
+        if (signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+
+        // If a recent request proved Cloudflare cannot reach this hostname,
+        // skip its known-bad path and go straight to the warmed Render relay.
+        if (preferredRoute === "render") {
+            const fallback = await this.getFallback();
+            console.info(`[StatSJ preflight] ${hostname}: using cached Render route.`);
+            return fallback.request(remote, method, body, headers, signal);
+        }
+
+        let primaryError;
         const primaryController = new AbortController();
         const abortFromCaller = () => primaryController.abort(signal?.reason);
-        if (signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
         signal?.addEventListener("abort", abortFromCaller, { once: true });
 
         let requestTimer;
@@ -260,13 +275,20 @@ class WispFailoverTransport {
             const timeout = new Promise((_, reject) => {
                 requestTimer = setTimeout(() => {
                     primaryController.abort();
-                    reject(new Error("Cloudflare request timed out after 5000ms."));
-                }, 5000);
+                    reject(new Error("Cloudflare destination check timed out after 2500ms."));
+                }, 2500);
             });
-            return await Promise.race([
+            const response = await Promise.race([
                 this.primary.request(remote, method, body, headers, primaryController.signal),
                 timeout
             ]);
+            if (hostname) {
+                this.destinationRoutes.set(hostname, {
+                    route: "cloudflare",
+                    expiresAt: Date.now() + this.destinationRouteTtl
+                });
+            }
+            return response;
         } catch (error) {
             primaryError = error;
         } finally {
@@ -278,16 +300,23 @@ class WispFailoverTransport {
 
         try {
             const fallback = await this.getFallback();
+            if (hostname) {
+                this.destinationRoutes.set(hostname, {
+                    route: "render",
+                    expiresAt: Date.now() + this.destinationRouteTtl
+                });
+            }
             console.warn(
-                `[StatSJ failover] ${remote.hostname} failed through Cloudflare; retrying this request through Render.`,
+                `[StatSJ preflight] ${hostname || remote}: Cloudflare did not respond; using Render for 60 seconds.`,
                 primaryError
             );
             const response = await fallback.request(remote, method, body, headers, signal);
-            console.info(`[StatSJ failover] ${remote.hostname} succeeded through Render.`);
+            console.info(`[StatSJ failover] ${hostname || remote} succeeded through Render.`);
             return response;
         } catch (fallbackError) {
+            if (hostname) this.destinationRoutes.delete(hostname);
             const combinedError = new Error(
-                `Request to ${remote.hostname} failed through both Wisp relays.`
+                `Request to ${hostname || remote} failed through both Wisp relays.`
             );
             combinedError.cause = fallbackError;
             combinedError.primaryError = primaryError;
