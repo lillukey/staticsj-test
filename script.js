@@ -203,6 +203,11 @@ class WispFailoverTransport {
         this.fallbackUrl = fallbackUrl;
         this.primaryReady = null;
         this.fallbackPromise = null;
+
+        // Warm the Render fallback while Cloudflare handles normal traffic.
+        // This removes fallback module loading and client initialization from
+        // the critical path when a destination fails through Cloudflare.
+        this.getFallback().catch(() => {});
     }
 
     get ready() {
@@ -224,9 +229,11 @@ class WispFailoverTransport {
                 await client.init();
                 console.info("[StatSJ failover] Render fallback transport ready:", this.fallbackUrl);
                 return client;
-            })();
-            this.fallbackPromise.catch(error => {
+            })().catch(error => {
+                // Allow a later request to retry if Render is temporarily unavailable.
+                this.fallbackPromise = null;
                 console.warn("[StatSJ failover] Could not initialize Render fallback:", error);
+                throw error;
             });
         }
         return this.fallbackPromise;
