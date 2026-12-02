@@ -2,7 +2,9 @@
 // CONFIGURATION - Gets from config.js
 // =====================================================
 const CLOUDFLARE_WISP = "wss://worker.lucas0li0825.workers.dev/wisp/";
-const RENDER_FALLBACK_WISP = "wss://wisp-js-zls4.onrender.com/wisp/";
+const FASTWISP_FALLBACK_WISP = "wss://fastwisp.onrender.com/wisp/";
+const WISP_JS_ALTERNATIVE = "wss://wisp-js-zls4.onrender.com/wisp/";
+const MY_WISP_ALTERNATIVE = "wss://my-wisp-iy59.onrender.com/wisp/";
 const ANURA_WISP = "wss://anura.pro/";
 const DEFAULT_WISP = ANURA_WISP;
 const WISP_SERVERS = [
@@ -11,12 +13,16 @@ const WISP_SERVERS = [
     url: ANURA_WISP
   },
   {
-    name: "Cloudflare + Render (Automatic Failover)",
+    name: "Cloudflare + FastWisp (Automatic Failover)",
     url: CLOUDFLARE_WISP
   },
   {
-    name: "Alternative Render Server",
-    url: "wss://my-wisp-iy59.onrender.com/wisp/"
+    name: "Wisp JS (Alternative)",
+    url: WISP_JS_ALTERNATIVE
+  },
+  {
+    name: "My Wisp (Alternative)",
+    url: MY_WISP_ALTERNATIVE
   }
 ];
 const LIBCURL_MODULE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/libcurl-transport@2.0.6/dist/index.mjs";
@@ -86,7 +92,9 @@ const WISP_FAILOVER_CONFIG_VERSION = "anura-default-cf-render-option-v2";
 const previousBuiltInWisps = [
     ANURA_WISP,
     CLOUDFLARE_WISP,
-    RENDER_FALLBACK_WISP,
+    FASTWISP_FALLBACK_WISP,
+    WISP_JS_ALTERNATIVE,
+    MY_WISP_ALTERNATIVE,
     "wss://my-wisp-iy59.onrender.com/wisp/"
 ];
 if (localStorage.getItem("wispFailoverConfig") !== WISP_FAILOVER_CONFIG_VERSION) {
@@ -514,7 +522,7 @@ async function createWispTransport(wispUrl) {
         return new WispFailoverTransport(
             primary,
             CLOUDFLARE_WISP,
-            RENDER_FALLBACK_WISP
+            FASTWISP_FALLBACK_WISP
         );
     }
     return primary;
