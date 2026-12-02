@@ -238,29 +238,53 @@ class WispFailoverTransport {
     }
 
     async request(remote, method, body, headers, signal) {
+        let primaryError;
+
+        // A Wisp socket can stay open while its outbound destination connection
+        // stalls. Bound the Cloudflare request wait, then abort it before retrying.
+        const primaryController = new AbortController();
+        const abortFromCaller = () => primaryController.abort(signal?.reason);
+        if (signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+        signal?.addEventListener("abort", abortFromCaller, { once: true });
+
+        let requestTimer;
         try {
             await this.init();
-            return await this.primary.request(remote, method, body, headers, signal);
-        } catch (primaryError) {
-            if (signal?.aborted) throw primaryError;
+            const timeout = new Promise((_, reject) => {
+                requestTimer = setTimeout(() => {
+                    primaryController.abort();
+                    reject(new Error("Cloudflare request timed out after 5000ms."));
+                }, 5000);
+            });
+            return await Promise.race([
+                this.primary.request(remote, method, body, headers, primaryController.signal),
+                timeout
+            ]);
+        } catch (error) {
+            primaryError = error;
+        } finally {
+            clearTimeout(requestTimer);
+            signal?.removeEventListener("abort", abortFromCaller);
+        }
 
-            try {
-                const fallback = await this.getFallback();
-                console.warn(
-                    `[StatSJ failover] ${remote.hostname} failed through Cloudflare; retrying this request through Render.`,
-                    primaryError
-                );
-                const response = await fallback.request(remote, method, body, headers, signal);
-                console.info(`[StatSJ failover] ${remote.hostname} succeeded through Render.`);
-                return response;
-            } catch (fallbackError) {
-                const combinedError = new Error(
-                    `Request to ${remote.hostname} failed through both Wisp relays.`
-                );
-                combinedError.cause = fallbackError;
-                combinedError.primaryError = primaryError;
-                throw combinedError;
-            }
+        if (signal?.aborted) throw primaryError;
+
+        try {
+            const fallback = await this.getFallback();
+            console.warn(
+                `[StatSJ failover] ${remote.hostname} failed through Cloudflare; retrying this request through Render.`,
+                primaryError
+            );
+            const response = await fallback.request(remote, method, body, headers, signal);
+            console.info(`[StatSJ failover] ${remote.hostname} succeeded through Render.`);
+            return response;
+        } catch (fallbackError) {
+            const combinedError = new Error(
+                `Request to ${remote.hostname} failed through both Wisp relays.`
+            );
+            combinedError.cause = fallbackError;
+            combinedError.primaryError = primaryError;
+            throw combinedError;
         }
     }
 
@@ -364,7 +388,7 @@ class WispFailoverTransport {
                             activePair?.[1](1011, "Render fallback timed out");
                         } catch {}
                     }
-                }, isFallback ? 15000 : 12000);
+                }, isFallback ? 10000 : 6000);
             } catch (error) {
                 if (!isFallback) startFallback(error);
                 else reportFailure(error);
