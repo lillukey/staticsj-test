@@ -34,8 +34,9 @@ const SCRAMJET_INJECT_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scram
 
 // Destination routing decisions survive transport recreation and page reloads.
 // Cache is hostname-based because the same host generally has the same relay reachability.
-const WISP_DESTINATION_CACHE_PREFIX = "staticsj:wisp-destination-route:v1:";
-const WISP_DESTINATION_CACHE_TTL = 60_000;
+const WISP_DESTINATION_CACHE_PREFIX = "staticsj:wisp-destination-route:v2:";
+const WISP_PRIMARY_ROUTE_CACHE_TTL = 10 * 60_000;
+const WISP_FALLBACK_ROUTE_CACHE_TTL = 2 * 60_000;
 const wispDestinationRouteCache = new Map();
 
 function normalizeWispHostname(hostname) {
@@ -70,7 +71,10 @@ function rememberWispRoute(hostname, route) {
     const key = normalizeWispHostname(hostname);
     if (!key || (route !== "primary" && route !== "fallback")) return;
 
-    const entry = { route, expiresAt: Date.now() + WISP_DESTINATION_CACHE_TTL };
+    const ttl = route === "fallback"
+        ? WISP_FALLBACK_ROUTE_CACHE_TTL
+        : WISP_PRIMARY_ROUTE_CACHE_TTL;
+    const entry = { route, expiresAt: Date.now() + ttl };
     wispDestinationRouteCache.set(key, entry);
     try {
         localStorage.setItem(WISP_DESTINATION_CACHE_PREFIX + key, JSON.stringify(entry));
@@ -180,6 +184,37 @@ function pingWispServer(url, timeout = 2000) {
             finish(false);
         }
     });
+}
+
+// Warm the main Render relay without delaying page startup. If a pair is
+// explicitly selected, warm that pair's Render primary; otherwise warm FastWisp.
+let renderWakeupInProgress = false;
+function startRenderWakeup() {
+    const selectedUrl = localStorage.getItem("proxServer") || DEFAULT_WISP;
+    const renderUrl = selectedUrl === FASTWISP_WISP || selectedUrl === WISP_JS_WISP
+        ? selectedUrl
+        : FASTWISP_WISP;
+
+    const wake = async () => {
+        if (renderWakeupInProgress || document.visibilityState === "hidden") return;
+        renderWakeupInProgress = true;
+        try {
+            const result = await pingWispServer(renderUrl, 65_000);
+            if (result.success) {
+                console.info("[StatSJ Render] Primary relay is awake:", renderUrl,
+                    result.latency + "ms");
+            } else {
+                console.info("[StatSJ Render] Primary relay has not responded yet:", renderUrl);
+            }
+        } finally {
+            renderWakeupInProgress = false;
+        }
+    };
+
+    // Fire-and-forget; the wake-up request never blocks the UI or navigation.
+    wake();
+    const interval = setInterval(wake, 60_000);
+    window.addEventListener("pagehide", () => clearInterval(interval), { once: true });
 }
 
 // Find the best (fastest working) server from the list
@@ -314,10 +349,20 @@ class WispFailoverTransport {
 
         if (signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
 
+        // A Cloudflare preference is temporary, not a permanent blocklist.
+        // Cache hits do not extend expiry, so Render gets another chance later.
         if (preferredRoute === "fallback") {
-            const fallback = await this.getFallback();
-            console.info(`[StatSJ preflight] ${hostname}: remembered fallback route; skipping primary.`);
-            return fallback.request(remote, method, body, headers, signal);
+            try {
+                const fallback = await this.getFallback();
+                const response = await fallback.request(remote, method, body, headers, signal);
+                console.info("[StatSJ routing] " + hostname + ": using briefly remembered Cloudflare route.");
+                return response;
+            } catch (cachedFallbackError) {
+                if (signal?.aborted) throw cachedFallbackError;
+                console.warn("[StatSJ routing] " + hostname + ": cached Cloudflare route failed; retrying Render.",
+                    cachedFallbackError);
+                forgetWispRoute(hostname);
+            }
         }
 
         let primaryError;
@@ -331,8 +376,8 @@ class WispFailoverTransport {
             const timeout = new Promise((_, reject) => {
                 requestTimer = setTimeout(() => {
                     primaryController.abort();
-                    reject(new Error("Primary Wisp request timed out after 2500ms."));
-                }, 2500);
+                    reject(new Error("Render primary request timed out after 3500ms."));
+                }, 3500);
             });
             const response = await Promise.race([
                 this.primary.request(remote, method, body, headers, primaryController.signal),
@@ -353,19 +398,20 @@ class WispFailoverTransport {
             const fallback = await this.getFallback();
             const response = await fallback.request(remote, method, body, headers, signal);
             if (hostname) rememberWispRoute(hostname, "fallback");
-            console.warn(`[StatSJ failover] ${hostname || remote}: primary failed; request succeeded through backup.`, primaryError);
+            console.warn("[StatSJ failover] " + (hostname || remote) +
+                ": Render failed; Cloudflare succeeded.", primaryError);
             return response;
         } catch (fallbackError) {
             forgetWispRoute(hostname);
             const combinedError = new Error(
-                `Request to ${hostname || remote} failed through both Wisp relays.`
+                "Request to " + (hostname || remote) +
+                " failed through both Render and Cloudflare relays."
             );
             combinedError.cause = fallbackError;
             combinedError.primaryError = primaryError;
             throw combinedError;
         }
     }
-
     connect(url, protocols, requestHeaders, onopen, onmessage, onclose, onerror) {
         let activePair = null;
         let activeAttempt = 0;
@@ -457,7 +503,7 @@ class WispFailoverTransport {
                         reportFailure("Backup WebSocket connection timed out");
                         try { activePair?.[1](1011, "Backup timed out"); } catch {}
                     }
-                }, isFallback ? 10000 : 6000);
+                }, isFallback ? 10000 : 4000);
             } catch (error) {
                 if (!isFallback) startFallback(error);
                 else reportFailure(error);
@@ -1115,7 +1161,9 @@ function waitForServiceWorkerControl(timeoutMs = 12000) {
 // =====================================================
 document.addEventListener('DOMContentLoaded', async function () {
     try {
-        // initializeWithBestServer() below performs the Wisp connectivity check.
+        // Wake Render in the background without overriding the selected relay.
+        startRenderWakeup();
+
         await initializeWithBestServer();
 
         if (!("serviceWorker" in navigator)) {
