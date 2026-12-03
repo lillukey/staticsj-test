@@ -1,33 +1,25 @@
 // =====================================================
 // CONFIGURATION - Gets from config.js
 // =====================================================
-const WISPCLOUD_WISP = "wss://wispcloud.lucas0li0825.workers.dev/";
-const CLOUDFLARE_WISP = "wss://worker.lucas0li0825.workers.dev/wisp/";
-const FASTWISP_FALLBACK_WISP = "wss://fastwisp.onrender.com/wisp/";
-const WISP_JS_ALTERNATIVE = "wss://wisp-js-zls4.onrender.com/wisp/";
-const MY_WISP_ALTERNATIVE = "wss://my-wisp-iy59.onrender.com/wisp/";
 const ANURA_WISP = "wss://anura.pro/";
-const DEFAULT_WISP = WISPCLOUD_WISP;
+const FASTWISP_WISP = "wss://fastwisp.onrender.com/wisp/";
+const WISPCLOUD_WISP = "wss://wispcloud.lucas0li0825.workers.dev/";
+const WISP_JS_WISP = "wss://wisp-js-zls4.onrender.com/wisp/";
+const WORKER_WISP = "wss://worker.lucas0li0825.workers.dev/wisp/";
+const MY_WISP_ALTERNATIVE = "wss://my-wisp-iy59.onrender.com/wisp/";
+const DEFAULT_WISP = ANURA_WISP;
 const WISP_SERVERS = [
   {
-    name: "WispCloud (Default)",
-    url: WISPCLOUD_WISP
-  },
-  {
-    name: "Old Cloudflare + FastWisp (Automatic Failover)",
-    url: CLOUDFLARE_WISP
-  },
-  {
-    name: "Wisp JS (Backup)",
-    url: WISP_JS_ALTERNATIVE
-  },
-  {
-    name: "My Wisp (Alternative)",
-    url: MY_WISP_ALTERNATIVE
-  },
-  {
-    name: "Anura (Alternative)",
+    name: "Anura (Default)",
     url: ANURA_WISP
+  },
+  {
+    name: "FastWisp + WispCloud (Automatic Failover)",
+    url: FASTWISP_WISP
+  },
+  {
+    name: "Wisp JS + Worker (Automatic Failover)",
+    url: WISP_JS_WISP
   }
 ];
 const LIBCURL_MODULE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/libcurl-transport@2.0.6/dist/index.mjs";
@@ -58,7 +50,7 @@ function getRememberedWispRoute(hostname) {
     try {
         const stored = JSON.parse(localStorage.getItem(WISP_DESTINATION_CACHE_PREFIX + key) || "null");
         if (stored && stored.expiresAt > Date.now() &&
-            (stored.route === "render" || stored.route === "cloudflare")) {
+            (stored.route === "primary" || stored.route === "fallback")) {
             wispDestinationRouteCache.set(key, stored);
             return stored.route;
         }
@@ -71,7 +63,7 @@ function getRememberedWispRoute(hostname) {
 
 function rememberWispRoute(hostname, route) {
     const key = normalizeWispHostname(hostname);
-    if (!key || (route !== "render" && route !== "cloudflare")) return;
+    if (!key || (route !== "primary" && route !== "fallback")) return;
 
     const entry = { route, expiresAt: Date.now() + WISP_DESTINATION_CACHE_TTL };
     wispDestinationRouteCache.set(key, entry);
@@ -91,15 +83,15 @@ function forgetWispRoute(hostname) {
     } catch {}
 }
 
-// Apply the Cloudflare-primary / Render-fallback setup once. Migrate old
-// built-in selections, but preserve custom Wisp URLs and future manual choices.
-const WISP_FAILOVER_CONFIG_VERSION = "wispcloud-default-legacy-cf-fastwisp-option-v3";
+// Apply the three-option Wisp configuration once. Migrate prior built-in
+// selections to Anura while preserving custom Wisp URLs and manual choices.
+const WISP_FAILOVER_CONFIG_VERSION = "anura-default-fastwisp-wispcloud-and-wispjs-worker-v4";
 const previousBuiltInWisps = [
-    WISPCLOUD_WISP,
     ANURA_WISP,
-    CLOUDFLARE_WISP,
-    FASTWISP_FALLBACK_WISP,
-    WISP_JS_ALTERNATIVE,
+    FASTWISP_WISP,
+    WISPCLOUD_WISP,
+    WISP_JS_WISP,
+    WORKER_WISP,
     MY_WISP_ALTERNATIVE
 ];
 if (localStorage.getItem("wispFailoverConfig") !== WISP_FAILOVER_CONFIG_VERSION) {
@@ -272,9 +264,8 @@ class WispFailoverTransport {
         this.fallbackUrl = fallbackUrl;
         this.primaryReady = null;
         this.fallbackPromise = null;
-        // Warm the Render fallback while Cloudflare handles normal traffic.
-        // This removes fallback module loading and client initialization from
-        // the critical path when a destination fails through Cloudflare.
+        // Warm the backup so failover does not need to load and initialize it
+        // after a request to the primary has already failed.
         this.getFallback().catch(() => {});
     }
 
@@ -295,12 +286,11 @@ class WispFailoverTransport {
                 const FallbackClient = await loadFallbackTransportModule();
                 const client = new FallbackClient({ wisp: this.fallbackUrl });
                 await client.init();
-                console.info("[StatSJ failover] Render fallback transport ready:", this.fallbackUrl);
+                console.info("[StatSJ failover] Backup transport ready:", this.fallbackUrl);
                 return client;
             })().catch(error => {
-                // Allow a later request to retry if Render is temporarily unavailable.
                 this.fallbackPromise = null;
-                console.warn("[StatSJ failover] Could not initialize Render fallback:", error);
+                console.warn("[StatSJ failover] Could not initialize backup:", error);
                 throw error;
             });
         }
@@ -318,11 +308,9 @@ class WispFailoverTransport {
 
         if (signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
 
-        // If a recent request proved Cloudflare cannot reach this hostname,
-        // skip its known-bad path and go straight to the warmed Render relay.
-        if (preferredRoute === "render") {
+        if (preferredRoute === "fallback") {
             const fallback = await this.getFallback();
-            console.info(`[StatSJ preflight] ${hostname}: persistent cache hit; skipping Cloudflare and using Render.`);
+            console.info(`[StatSJ preflight] ${hostname}: remembered fallback route; skipping primary.`);
             return fallback.request(remote, method, body, headers, signal);
         }
 
@@ -332,22 +320,19 @@ class WispFailoverTransport {
         signal?.addEventListener("abort", abortFromCaller, { once: true });
 
         let requestTimer;
-        const requestTimeout = preferredRoute === "cloudflare" ? 5000 : 2500;
         try {
             await this.init();
             const timeout = new Promise((_, reject) => {
                 requestTimer = setTimeout(() => {
                     primaryController.abort();
-                    reject(new Error(`Cloudflare destination check timed out after ${requestTimeout}ms.`));
-                }, requestTimeout);
+                    reject(new Error("Primary Wisp request timed out after 2500ms."));
+                }, 2500);
             });
             const response = await Promise.race([
                 this.primary.request(remote, method, body, headers, primaryController.signal),
                 timeout
             ]);
-            if (hostname) {
-                rememberWispRoute(hostname, "cloudflare");
-            }
+            if (hostname) rememberWispRoute(hostname, "primary");
             return response;
         } catch (error) {
             primaryError = error;
@@ -360,15 +345,9 @@ class WispFailoverTransport {
 
         try {
             const fallback = await this.getFallback();
-            if (hostname) {
-                rememberWispRoute(hostname, "render");
-            }
-            console.warn(
-                `[StatSJ preflight] ${hostname || remote}: Cloudflare did not respond; using Render for 60 seconds.`,
-                primaryError
-            );
             const response = await fallback.request(remote, method, body, headers, signal);
-            console.info(`[StatSJ failover] ${hostname || remote} succeeded through Render.`);
+            if (hostname) rememberWispRoute(hostname, "fallback");
+            console.warn(`[StatSJ failover] ${hostname || remote}: primary failed; request succeeded through backup.`, primaryError);
             return response;
         } catch (fallbackError) {
             forgetWispRoute(hostname);
@@ -404,20 +383,16 @@ class WispFailoverTransport {
 
             const previousPair = activePair;
             activePair = null;
-            activeAttempt++; // Ignore late events from the primary socket.
+            activeAttempt++;
             try {
-                previousPair?.[1](1011, "Primary Wisp failed; trying Render");
+                previousPair?.[1](1011, "Primary Wisp failed; trying backup");
             } catch {}
 
-            console.warn(
-                "[StatSJ failover] WebSocket connection failed through Cloudflare; trying Render.",
-                reason
-            );
-
+            console.warn("[StatSJ failover] Primary WebSocket failed; trying backup.", reason);
             this.getFallback().then(fallback => {
                 if (!closed) startAttempt(fallback, true);
             }).catch(error => {
-                reportFailure(`Cloudflare failed and Render fallback could not start: ${error}`);
+                reportFailure(`Primary Wisp failed and backup could not start: ${error}`);
             });
         };
 
@@ -434,11 +409,8 @@ class WispFailoverTransport {
                         clearTimeout(connectTimer);
                         onopen(protocol, extensions);
                         for (const data of pendingData.splice(0)) {
-                            try {
-                                pair[0](data);
-                            } catch (error) {
-                                onerror(String(error));
-                            }
+                            try { pair[0](data); }
+                            catch (error) { onerror(String(error)); }
                         }
                     },
                     data => {
@@ -452,7 +424,7 @@ class WispFailoverTransport {
                             return;
                         }
                         if (!opened && isFallback) {
-                            reportFailure(reason || "Render fallback closed before opening");
+                            reportFailure(reason || "Backup socket closed before opening");
                         }
                         onclose(code, reason);
                     },
@@ -463,7 +435,7 @@ class WispFailoverTransport {
                             return;
                         }
                         if (!opened && isFallback) {
-                            reportFailure(error || "Render fallback failed before opening");
+                            reportFailure(error || "Backup socket failed before opening");
                             return;
                         }
                         onerror(error);
@@ -474,12 +446,10 @@ class WispFailoverTransport {
                 connectTimer = setTimeout(() => {
                     if (closed || opened || attemptId !== activeAttempt) return;
                     if (!isFallback) {
-                        startFallback("Cloudflare WebSocket connection timed out");
+                        startFallback("Primary WebSocket connection timed out");
                     } else {
-                        reportFailure("Render fallback WebSocket connection timed out");
-                        try {
-                            activePair?.[1](1011, "Render fallback timed out");
-                        } catch {}
+                        reportFailure("Backup WebSocket connection timed out");
+                        try { activePair?.[1](1011, "Backup timed out"); } catch {}
                     }
                 }, isFallback ? 10000 : 6000);
             } catch (error) {
@@ -490,27 +460,20 @@ class WispFailoverTransport {
 
         this.init().then(() => {
             if (!closed) startAttempt(this.primary, false);
-        }).catch(error => {
-            startFallback(error);
-        });
+        }).catch(error => startFallback(error));
 
         return [
             data => {
                 if (closed) return;
-                if (opened && activePair) {
-                    activePair[0](data);
-                } else {
-                    pendingData.push(data);
-                }
+                if (opened && activePair) activePair[0](data);
+                else pendingData.push(data);
             },
             (code, reason) => {
                 if (closed) return;
                 closed = true;
                 clearTimeout(connectTimer);
                 pendingData.length = 0;
-                try {
-                    activePair?.[1](code, reason);
-                } catch {}
+                try { activePair?.[1](code, reason); } catch {}
             }
         ];
     }
@@ -520,15 +483,13 @@ async function createWispTransport(wispUrl) {
     const Client = await loadTransportModule();
     const primary = new Client({ wisp: wispUrl });
 
-    // The Cloudflare Worker cannot open TCP sockets to Cloudflare-owned IP
-    // ranges. Retry only requests that fail at the transport layer through
-    // Render, leaving other requests on Cloudflare.
-    if (wispUrl === CLOUDFLARE_WISP) {
-        return new WispFailoverTransport(
-            primary,
-            CLOUDFLARE_WISP,
-            FASTWISP_FALLBACK_WISP
-        );
+    // Each selectable pair has an explicit primary and backup. Keep Anura as
+    // a direct connection because it has already proven reliable in testing.
+    if (wispUrl === FASTWISP_WISP) {
+        return new WispFailoverTransport(primary, FASTWISP_WISP, WISPCLOUD_WISP);
+    }
+    if (wispUrl === WISP_JS_WISP) {
+        return new WispFailoverTransport(primary, WISP_JS_WISP, WORKER_WISP);
     }
     return primary;
 }
