@@ -678,7 +678,7 @@ function createTab(makeActive = true) {
         navigationTimeout: null
     };
 
-    frame.frame.src = getBasePath() + "NT.html?v=20261201-03";
+    frame.go(new URL(getBasePath() + "NT.html?v=20261203-01", location.href).href);
 
     frame.frame.addEventListener('load', () => {
         // New Scramjet Frame instances expose their rewritten destination in element.src.
