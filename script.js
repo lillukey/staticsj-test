@@ -92,6 +92,7 @@ const previousBuiltInWisps = [
     WISPCLOUD_WISP,
     WISP_JS_WISP,
     WORKER_WISP,
+    "wss://worker.lucas0li0825.workers.dev/wisp/",
     MY_WISP_ALTERNATIVE
 ];
 if (localStorage.getItem("wispFailoverConfig") !== WISP_FAILOVER_CONFIG_VERSION) {
@@ -249,7 +250,7 @@ async function loadTransportModule() {
 
 async function loadFallbackTransportModule() {
     if (FallbackLibcurlClient) return FallbackLibcurlClient;
-    const module = await import(`${LIBCURL_MODULE_URL}?runtime=render-fallback`);
+    const module = await import(`${LIBCURL_MODULE_URL}?runtime=pair-fallback`);
     FallbackLibcurlClient = module.default;
     if (typeof FallbackLibcurlClient !== "function") {
         throw new Error("The fallback Libcurl transport module did not export its default client.");
