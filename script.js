@@ -14,6 +14,11 @@ const WISP_SERVERS = [
     url: ANURA_WISP
   },
   {
+    name: "WispCloud (Direct Test)",
+    url: WISPCLOUD_WISP,
+    manualOnly: true
+  },
+  {
     name: "FastWisp + WispCloud (Automatic Failover)",
     url: FASTWISP_WISP
   },
@@ -85,7 +90,7 @@ function forgetWispRoute(hostname) {
 
 // Apply the three-option Wisp configuration once. Migrate prior built-in
 // selections to Anura while preserving custom Wisp URLs and manual choices.
-const WISP_FAILOVER_CONFIG_VERSION = "anura-default-fastwisp-wispcloud-and-wispjs-worker-v4";
+const WISP_FAILOVER_CONFIG_VERSION = "anura-default-fastwisp-wispcloud-and-wispjs-worker-v5-direct-wispcloud-test";
 const previousBuiltInWisps = [
     ANURA_WISP,
     FASTWISP_WISP,
