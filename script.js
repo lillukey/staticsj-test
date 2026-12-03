@@ -204,10 +204,10 @@ async function initializeWithBestServer() {
     // An explicit user selection always takes priority over startup auto-selection.
     // Auto-selection resumes only when the user enables it in settings.
     const selectedServer = getAllWispServers().find(s => s.url === currentUrl);
-    // Keep Cloudflare as the primary relay; request-level failover handles
-    // destination-specific TCP failures more accurately than a WebSocket ping.
+    // Manual-only relays are excluded from startup auto-selection.
+    // Request-level failover handles destination-specific TCP failures.
     if (!autoswitch || manuallySelected || selectedServer?.manualOnly ||
-        currentUrl === CLOUDFLARE_WISP || allServers.length <= 1) return;
+        allServers.length <= 1) return;
     const currentCheck = await pingWispServer(currentUrl, 2000);
 
     if (currentCheck.success) {
