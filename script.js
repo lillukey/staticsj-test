@@ -1121,7 +1121,7 @@ function renderServerList() {
     list.appendChild(toggleContainer);
 }
 
-function saveCustomWisp() {
+async function saveCustomWisp() {
     const input = document.getElementById('custom-wisp-input');
     let url;
 
@@ -1129,6 +1129,15 @@ function saveCustomWisp() {
         url = normalizeWispUrl(input.value);
     } catch (error) {
         notify('error', 'Invalid URL', error.message || 'Enter a valid ws:// or wss:// URL.');
+        return;
+    }
+
+    // Do not replace a working server with a custom endpoint that cannot
+    // complete a WebSocket handshake.
+    notify('info', 'Checking server', 'Testing the custom WebSocket address...');
+    const health = await pingWispServer(url, 8000);
+    if (!health.success) {
+        notify('error', 'Server Unreachable', 'The server did not complete a WebSocket handshake. Your current server was left unchanged.');
         return;
     }
 
