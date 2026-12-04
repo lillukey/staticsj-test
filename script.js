@@ -643,15 +643,42 @@ async function initializeBrowser() {
         updateTabsUI();
     };
 
-    // Only accept "navigate" messages from the New Tab page (NT.html) inside one of our tabs
+    // Accept messages only from frames owned by this browser.
     window.addEventListener('message', (e) => {
-        if (e.data?.type !== 'navigate' || typeof e.data.url !== 'string') return;
-        // The message source must be one of our browser tab frames.
-        // Do not depend on isNewTab: Scramjet can emit urlchange while NT.html initializes.
         const fromBrowserTab = tabs.some(t =>
             t.frame.frame.contentWindow === e.source
         );
-        if (fromBrowserTab) handleSubmit(e.data.url);
+        if (!fromBrowserTab) return;
+
+        if (e.data?.type === 'getSearchEngine') {
+            const allowed = [
+                'https://www.google.com/search?q=',
+                'https://duckduckgo.com/?q=',
+                'https://search.brave.com/search?q='
+            ];
+            const saved = localStorage.getItem('searchEngine');
+            e.source.postMessage({
+                type: 'searchEngine',
+                value: allowed.includes(saved) ? saved : allowed[0]
+            }, '*');
+            return;
+        }
+
+        if (e.data?.type === 'setSearchEngine') {
+            const allowed = [
+                'https://www.google.com/search?q=',
+                'https://duckduckgo.com/?q=',
+                'https://search.brave.com/search?q='
+            ];
+            if (allowed.includes(e.data.value)) {
+                localStorage.setItem('searchEngine', e.data.value);
+            }
+            return;
+        }
+
+        if (e.data?.type === 'navigate' && typeof e.data.url === 'string') {
+            handleSubmit(e.data.url);
+        }
     });
 
     createTab(true);
@@ -661,6 +688,28 @@ async function initializeBrowser() {
 // =====================================================
 // TAB MANAGEMENT
 // =====================================================
+async function loadNewTabDocument(tab, frame) {
+    try {
+        const url = new URL(getBasePath() + "NT.html?v=20261203-02", location.href);
+        const response = await fetch(url.href, { cache: "no-store" });
+        if (!response.ok) {
+            throw new Error(`NT.html returned HTTP ${response.status}`);
+        }
+
+        const html = await response.text();
+        if (!tab.localStartPage || !frame.frame.isConnected) return;
+
+        // Scramjet's reference demo loads its local homepage as a data document.
+        // It must not be passed to frame.go(), which is for remote destinations.
+        const bytes = new TextEncoder().encode(html);
+        let binary = "";
+        for (const byte of bytes) binary += String.fromCharCode(byte);
+        frame.frame.src = `data:text/html;base64,${btoa(binary)}`;
+    } catch (error) {
+        console.error("[StatSJ New Tab] Could not load the local start page:", error);
+    }
+}
+
 function createTab(makeActive = true) {
     const frame = sharedScramjet.createFrame();
     // Keep the existing tab UI code compatible with the new Frame.element API.
@@ -668,8 +717,9 @@ function createTab(makeActive = true) {
     const tab = {
         id: nextTabId++,
         title: "New Tab",
-        url: "NT.html",
+        url: "",
         isNewTab: true,
+        localStartPage: true,
         frame,
         loading: false,
         loadError: false,
@@ -678,24 +728,30 @@ function createTab(makeActive = true) {
         navigationTimeout: null
     };
 
-    frame.go(new URL(getBasePath() + "NT.html?v=20261203-01", location.href).href);
-
     frame.frame.addEventListener('load', () => {
-        // New Scramjet Frame instances expose their rewritten destination in element.src.
-        try {
-            const loaded = new URL(frame.frame.src);
-            const framePrefix = new URL(frame.prefix, location.href);
-            if (loaded.pathname.startsWith(framePrefix.pathname)) {
-                const encodedTarget = loaded.pathname.slice(framePrefix.pathname.length);
-                if (encodedTarget) {
-                    tab.url = decodeURIComponent(encodedTarget) + loaded.search + loaded.hash;
-                    const destination = new URL(tab.url);
-                    tab.title = destination.hostname;
-                    tab.favicon = `https://www.google.com/s2/favicons?domain=${destination.hostname}&sz=32`;
-                    tab.isNewTab = false;
+        // Local start pages stay outside Scramjet's rewritten remote-URL space.
+        if (tab.localStartPage && frame.frame.src.startsWith("data:text/html;base64,")) {
+            tab.isNewTab = true;
+            tab.title = "New Tab";
+            tab.url = "";
+            tab.favicon = null;
+        } else if (!tab.localStartPage) {
+            // New Scramjet Frame instances expose their rewritten destination in element.src.
+            try {
+                const loaded = new URL(frame.frame.src);
+                const framePrefix = new URL(frame.prefix, location.href);
+                if (loaded.pathname.startsWith(framePrefix.pathname)) {
+                    const encodedTarget = loaded.pathname.slice(framePrefix.pathname.length);
+                    if (encodedTarget) {
+                        tab.url = decodeURIComponent(encodedTarget) + loaded.search + loaded.hash;
+                        const destination = new URL(tab.url);
+                        tab.title = destination.hostname;
+                        tab.favicon = `https://www.google.com/s2/favicons?domain=${destination.hostname}&sz=32`;
+                    }
                 }
-            }
-        } catch {}
+            } catch {}
+        }
+
         tab.loading = false;
         tab.loadError = false;
         clearTimeout(tab.navigationTimeout);
@@ -706,20 +762,22 @@ function createTab(makeActive = true) {
             if (error) error.style.display = "none";
         }
 
-        try {
-            const title = frame.frame.contentWindow.document.title;
-            if (title) tab.title = title;
-        } catch { }
+        if (!tab.localStartPage) {
+            try {
+                const title = frame.frame.contentWindow.document.title;
+                if (title) tab.title = title;
+            } catch { }
 
-        try {
-            tab.isNewTab = frame.frame.contentWindow.location.href.includes('NT.html');
-            if (tab.isNewTab) {
-                tab.title = "New Tab";
-                tab.url = "";
-                tab.favicon = null;
+            try {
+                tab.isNewTab = frame.frame.contentWindow.location.href.includes('NT.html');
+                if (tab.isNewTab) {
+                    tab.title = "New Tab";
+                    tab.url = "";
+                    tab.favicon = null;
+                }
+            } catch {
+                tab.isNewTab = false;
             }
-        } catch {
-            tab.isNewTab = false;
         }
 
         updateTabsUI();
@@ -729,6 +787,7 @@ function createTab(makeActive = true) {
 
     tabs.push(tab);
     document.getElementById("iframe-container").appendChild(frame.frame);
+    loadNewTabDocument(tab, frame);
     if (makeActive) switchTab(tab.id);
     return tab;
 }
@@ -853,6 +912,11 @@ function handleSubmit(url) {
             ? `https://${input}`
             : `${localStorage.getItem("searchEngine") || "https://www.google.com/search?q="}${encodeURIComponent(input)}`;
     }
+
+    // The local New Tab document is only a launch page. From this point onward,
+    // this frame is navigating to a remote destination through Scramjet.
+    tab.localStartPage = false;
+    tab.isNewTab = false;
 
     // Reflect the normalized destination immediately; waiting for urlchange
     // leaves the raw search text in the address bar while a request is pending.
