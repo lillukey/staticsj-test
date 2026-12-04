@@ -120,6 +120,39 @@ const getBasePath = () => {
     return basePath.endsWith('/') ? basePath : basePath + '/';
 };
 
+function normalizeWispUrl(value) {
+    const input = String(value ?? "").trim();
+    if (!input) throw new TypeError("Enter a WebSocket URL.");
+
+    const parsed = new URL(input);
+    if (!["ws:", "wss:"].includes(parsed.protocol) || !parsed.hostname) {
+        throw new TypeError("Wisp URLs must use ws:// or wss:// and include a hostname.");
+    }
+    if (parsed.username || parsed.password) {
+        throw new TypeError("Credentials are not allowed in a Wisp URL.");
+    }
+
+    // libcurl-transport requires every Wisp URL to end in a slash.
+    if (!parsed.pathname.endsWith("/")) parsed.pathname += "/";
+    return parsed.href;
+}
+
+function getSavedWispUrl() {
+    const saved = localStorage.getItem("proxServer");
+    if (!saved) return DEFAULT_WISP;
+
+    try {
+        const normalized = normalizeWispUrl(saved);
+        if (normalized !== saved) localStorage.setItem("proxServer", normalized);
+        return normalized;
+    } catch (error) {
+        console.warn("[StatSJ startup] Invalid saved Wisp URL; restoring Anura:", error);
+        localStorage.setItem("proxServer", DEFAULT_WISP);
+        localStorage.removeItem("wispManualSelection");
+        return DEFAULT_WISP;
+    }
+}
+
 const getStoredWisps = () => {
     try { return JSON.parse(localStorage.getItem('customWisps') ?? '[]'); }
     catch { return []; }
@@ -190,7 +223,7 @@ function pingWispServer(url, timeout = 2000) {
 // explicitly selected, warm that pair's Render primary; otherwise warm FastWisp.
 let renderWakeupInProgress = false;
 function startRenderWakeup() {
-    const selectedUrl = localStorage.getItem("proxServer") || DEFAULT_WISP;
+    const selectedUrl = getSavedWispUrl();
     const renderUrl = selectedUrl === FASTWISP_WISP || selectedUrl === WISP_JS_WISP
         ? selectedUrl
         : FASTWISP_WISP;
@@ -235,7 +268,7 @@ async function initializeWithBestServer() {
     const autoswitch = localStorage.getItem('wispAutoswitch') !== 'false';
     const manuallySelected = localStorage.getItem('wispManualSelection') === 'true';
     const allServers = getAutoSwitchServers();
-    const currentUrl = localStorage.getItem("proxServer") || DEFAULT_WISP;
+    const currentUrl = getSavedWispUrl();
     // An explicit user selection always takes priority over startup auto-selection.
     // Auto-selection resumes only when the user enables it in settings.
     const selectedServer = getAllWispServers().find(s => s.url === currentUrl);
@@ -532,15 +565,16 @@ class WispFailoverTransport {
 }
 
 async function createWispTransport(wispUrl) {
+    const normalizedUrl = normalizeWispUrl(wispUrl);
     const Client = await loadTransportModule();
-    const primary = new Client({ wisp: wispUrl });
+    const primary = new Client({ wisp: normalizedUrl });
 
     // Each selectable pair has an explicit primary and backup. Keep Anura as
     // a direct connection because it has already proven reliable in testing.
-    if (wispUrl === FASTWISP_WISP) {
+    if (normalizedUrl === FASTWISP_WISP) {
         return new WispFailoverTransport(primary, FASTWISP_WISP, WISPCLOUD_WISP);
     }
-    if (wispUrl === WISP_JS_WISP) {
+    if (normalizedUrl === WISP_JS_WISP) {
         return new WispFailoverTransport(primary, WISP_JS_WISP, WORKER_WISP);
     }
     return primary;
@@ -565,8 +599,21 @@ async function getSharedScramjet(serviceWorker) {
         throw new Error("Scramjet core did not expose defaultConfigDev. Check scramjet.js.");
     }
 
-    const wispUrl = localStorage.getItem("proxServer") ?? DEFAULT_WISP;
-    const transport = await createWispTransport(wispUrl);
+    let wispUrl = getSavedWispUrl();
+    let transport;
+    try {
+        transport = await createWispTransport(wispUrl);
+    } catch (error) {
+        if (wispUrl === DEFAULT_WISP) throw error;
+
+        // A stale or malformed custom URL must never prevent the browser UI
+        // from starting. Restore the known-good default and continue.
+        console.error("[StatSJ startup] Selected Wisp could not be configured; restoring Anura:", error);
+        localStorage.setItem("proxServer", DEFAULT_WISP);
+        localStorage.removeItem("wispManualSelection");
+        wispUrl = DEFAULT_WISP;
+        transport = await createWispTransport(wispUrl);
+    }
     sharedScramjet = new Controller({
         serviceworker: serviceWorker,
         transport,
@@ -1076,11 +1123,12 @@ function renderServerList() {
 
 function saveCustomWisp() {
     const input = document.getElementById('custom-wisp-input');
-    const url = input.value.trim();
+    let url;
 
-    if (!url) return;
-    if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
-        notify('error', 'Invalid URL', 'URL must start with wss:// or ws://');
+    try {
+        url = normalizeWispUrl(input.value);
+    } catch (error) {
+        notify('error', 'Invalid URL', error.message || 'Enter a valid ws:// or wss:// URL.');
         return;
     }
 
@@ -1144,6 +1192,13 @@ function checkServerHealth(url, element) {
 }
 
 function setWisp(url) {
+    try {
+        url = normalizeWispUrl(url);
+    } catch (error) {
+        notify('error', 'Invalid Wisp URL', error.message || 'Enter a valid ws:// or wss:// URL.');
+        return;
+    }
+
     const oldUrl = localStorage.getItem('proxServer');
     localStorage.setItem('proxServer', url);
     // Remember that this choice was made explicitly; startup health checks
