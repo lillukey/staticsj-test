@@ -126,15 +126,22 @@
     const $ = s => document.querySelector(s);
     const engineSelect = $('#engine');
     const DEFAULT_SEARCH_ENGINE = 'https://www.google.com/search?q=';
-    const savedEngine = localStorage.getItem('searchEngine');
-    engineSelect.value = [...engineSelect.options].some(option => option.value === savedEngine)
-      ? savedEngine
-      : DEFAULT_SEARCH_ENGINE;
-    if (!savedEngine || engineSelect.value !== savedEngine) {
-      localStorage.setItem('searchEngine', DEFAULT_SEARCH_ENGINE);
-    }
+    // This page is loaded as a data document, so its own origin has no localStorage.
+    // Keep the preference in the parent StatSJ page through a source-checked message.
+    engineSelect.value = DEFAULT_SEARCH_ENGINE;
+    window.parent?.postMessage({ type: 'getSearchEngine' }, '*');
+    window.addEventListener('message', event => {
+      if (event.source !== window.parent || event.data?.type !== 'searchEngine') return;
+      const value = event.data.value;
+      if ([...engineSelect.options].some(option => option.value === value)) {
+        engineSelect.value = value;
+      }
+    });
     engineSelect.addEventListener('change', () => {
-      localStorage.setItem('searchEngine', engineSelect.value);
+      window.parent?.postMessage({
+        type: 'setSearchEngine',
+        value: engineSelect.value
+      }, '*');
     });
 
     const nav = url => {
