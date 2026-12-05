@@ -635,6 +635,76 @@ async function getSharedScramjet(serviceWorker) {
 }
 
 // =====================================================
+// FULLSCREEN
+// =====================================================
+function updateFullscreenButton(active) {
+    const button = document.getElementById("fullscreen-btn");
+    if (!button) return;
+    button.title = active ? "Exit fullscreen" : "Enter fullscreen";
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-pressed", String(active));
+    button.innerHTML = active
+        ? '<i class="fa-solid fa-compress"></i>'
+        : '<i class="fa-solid fa-expand"></i>';
+}
+
+function handleFullscreenChange() {
+    const browser = document.querySelector(".browser-container");
+    if (!browser) return;
+    const active = document.fullscreenElement === browser;
+    browser.classList.toggle("app-fullscreen", active);
+    updateFullscreenButton(active);
+}
+
+async function toggleFullscreen() {
+    const browser = document.querySelector(".browser-container");
+    if (!browser) return;
+
+    if (browser.classList.contains("app-fullscreen")) {
+        await exitFullscreen();
+        return;
+    }
+
+    try {
+        if (typeof browser.requestFullscreen !== "function") {
+            throw new Error("Fullscreen API is unavailable.");
+        }
+        await browser.requestFullscreen();
+        browser.classList.add("app-fullscreen");
+        updateFullscreenButton(true);
+    } catch (error) {
+        // Keep an in-app immersive fallback for browsers that reject the API.
+        console.warn("[StatSJ fullscreen] Native fullscreen unavailable; using immersive layout:", error);
+        browser.classList.add("app-fullscreen");
+        updateFullscreenButton(true);
+    }
+}
+
+async function exitFullscreen() {
+    const browser = document.querySelector(".browser-container");
+    if (!browser) return;
+
+    if (document.fullscreenElement) {
+        try {
+            await document.exitFullscreen();
+        } catch (error) {
+            console.warn("[StatSJ fullscreen] Could not exit native fullscreen:", error);
+        }
+    }
+
+    browser.classList.remove("app-fullscreen");
+    updateFullscreenButton(false);
+}
+
+function handleFullscreenEscape(event) {
+    if (event.key !== "Escape" || document.fullscreenElement) return;
+    const browser = document.querySelector(".browser-container");
+    if (!browser?.classList.contains("app-fullscreen")) return;
+    browser.classList.remove("app-fullscreen");
+    updateFullscreenButton(false);
+}
+
+// =====================================================
 // INITIALIZATION
 // =====================================================
 async function initializeBrowser() {
@@ -652,6 +722,7 @@ async function initializeBrowser() {
                 </div>
                 <button id="devtools-btn" title="DevTools"><i class="fa-solid fa-code"></i></button>
                 <button id="wisp-settings-btn" title="Proxy Settings"><i class="fa-solid fa-gear"></i></button>
+                <button id="fullscreen-btn" title="Enter fullscreen" aria-label="Enter fullscreen" aria-pressed="false"><i class="fa-solid fa-expand"></i></button>
             </div>
             <div class="loading-bar-container"><div class="loading-bar" id="loading-bar"></div></div>
             <div class="iframe-container" id="iframe-container">
@@ -662,6 +733,7 @@ async function initializeBrowser() {
                         <button id="continue-page-btn" type="button">Show page anyway</button>
                     </div>
                 </div>
+                <button id="fullscreen-exit-btn" class="fullscreen-exit" type="button" title="Exit fullscreen" aria-label="Exit fullscreen"><i class="fa-solid fa-compress"></i></button>
             </div>
         </div>`;
 
@@ -678,6 +750,10 @@ async function initializeBrowser() {
     document.getElementById('home-btn-nav').onclick = () => window.location.href = 'https://lillukey.github.io/staticsj-test/';
     document.getElementById('devtools-btn').onclick = toggleDevTools;
     document.getElementById('wisp-settings-btn').onclick = openSettings;
+    document.getElementById('fullscreen-btn').onclick = () => { void toggleFullscreen(); };
+    document.getElementById('fullscreen-exit-btn').onclick = () => { void exitFullscreen(); };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('keydown', handleFullscreenEscape);
 
     elements.addrBar.onkeyup = (e) => e.key === 'Enter' && handleSubmit();
     elements.addrBar.onfocus = () => elements.addrBar.select();
