@@ -225,14 +225,19 @@ function pingWispServer(url, timeout = 2000) {
     });
 }
 
-// Warm the main Render relay without delaying page startup. If a pair is
-// explicitly selected, warm that pair's Render primary; otherwise warm FastWisp.
+// Warm the selected Render relay, or FastWARP Lab when Anura is the active
+// choice. This keeps the independent backup ready without pairing transports.
 let renderWakeupInProgress = false;
 function startRenderWakeup() {
     const selectedUrl = getSavedWispUrl();
-    const renderUrl = selectedUrl === FASTWISP_WISP || selectedUrl === WISP_JS_WISP
-        ? selectedUrl
-        : FASTWISP_WISP;
+    const renderUrl = selectedUrl === ANURA_WISP
+        ? FASTWARP_LAB_WISP
+        : selectedUrl === FASTWARP_LAB_WISP ||
+          selectedUrl === FASTWISP_WISP ||
+          selectedUrl === WISP_JS_WISP
+            ? selectedUrl
+            : null;
+    if (!renderUrl) return;
 
     const wake = async () => {
         if (renderWakeupInProgress || document.visibilityState === "hidden") return;
@@ -1228,7 +1233,7 @@ function renderServerList() {
     toggleContainer.style.cssText = 'margin-top: 10px; cursor: default;';
     toggleContainer.innerHTML = `
         <div class="wisp-option-header" style="justify-content: space-between;">
-            <div class="wisp-option-name"><i class="fa-solid fa-rotate" style="margin-right:8px"></i> Auto-select backup on startup</div>
+            <div class="wisp-option-name"><i class="fa-solid fa-rotate" style="margin-right:8px"></i> Auto-switch Anura to FastWARP Lab</div>
             <div class="toggle-switch ${isAutoswitch ? 'active' : ''}" id="autoswitch-toggle">
                 <div class="toggle-knob"></div>
             </div>
@@ -1242,7 +1247,7 @@ function renderServerList() {
         document.getElementById('autoswitch-toggle').classList.toggle('active', newState);
 
         navigator.serviceWorker.controller?.postMessage({ type: 'config', autoswitch: newState });
-        notify('success', 'Settings Saved', `Automatic backup selection ${newState ? 'Enabled' : 'Disabled'}`);
+        notify('success', 'Settings Saved', `Anura → FastWARP Lab automatic switching ${newState ? 'Enabled' : 'Disabled'}`);
         location.reload();
     };
 
