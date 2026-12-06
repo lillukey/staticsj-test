@@ -2,6 +2,7 @@
 // CONFIGURATION - Gets from config.js
 // =====================================================
 const ANURA_WISP = "wss://anura.pro/";
+const FASTWARP_LAB_WISP = "wss://fastwisp-warp-lab.onrender.com/";
 const FASTWISP_WISP = "wss://fastwisp.onrender.com/wisp/";
 const WISPCLOUD_WISP = "wss://wispcloud.lucas0li0825.workers.dev/";
 const WISP_JS_WISP = "wss://wisp-js-zls4.onrender.com/wisp/";
@@ -14,9 +15,8 @@ const WISP_SERVERS = [
     url: ANURA_WISP
   },
   {
-    name: "WispCloud (Direct Test)",
-    url: WISPCLOUD_WISP,
-    manualOnly: true
+    name: "FastWARP Lab (Automatic Backup)",
+    url: FASTWARP_LAB_WISP
   },
   {
     name: "FastWisp + WispCloud (Automatic Failover)",
@@ -25,6 +25,11 @@ const WISP_SERVERS = [
   {
     name: "Wisp JS + Worker (Automatic Failover)",
     url: WISP_JS_WISP
+  },
+  {
+    name: "WispCloud (Direct Test)",
+    url: WISPCLOUD_WISP,
+    manualOnly: true
   }
 ];
 const LIBCURL_MODULE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/libcurl-transport@2.0.6/dist/index.mjs";
@@ -94,9 +99,10 @@ function forgetWispRoute(hostname) {
 
 // Apply the three-option Wisp configuration once. Migrate prior built-in
 // selections to Anura while preserving custom Wisp URLs and manual choices.
-const WISP_FAILOVER_CONFIG_VERSION = "anura-default-fastwisp-wispcloud-and-wispjs-worker-v5-direct-wispcloud-test";
+const WISP_FAILOVER_CONFIG_VERSION = "anura-default-fastwarplab-oneway-fastwisp-wispcloud-wispjs-worker-v6";
 const previousBuiltInWisps = [
     ANURA_WISP,
+    FASTWARP_LAB_WISP,
     FASTWISP_WISP,
     WISPCLOUD_WISP,
     WISP_JS_WISP,
@@ -263,35 +269,78 @@ async function findBestWispServer(servers, currentUrl) {
     return currentUrl || servers[0]?.url;
 }
 
-// Proactively check and switch to best server on init
-async function initializeWithBestServer() {
-    const autoswitch = localStorage.getItem('wispAutoswitch') !== 'false';
-    const manuallySelected = localStorage.getItem('wispManualSelection') === 'true';
-    const allServers = getAutoSwitchServers();
-    const currentUrl = getSavedWispUrl();
-    // An explicit user selection always takes priority over startup auto-selection.
-    // Auto-selection resumes only when the user enables it in settings.
-    const selectedServer = getAllWispServers().find(s => s.url === currentUrl);
-    // Manual-only relays are excluded from startup auto-selection.
-    // Request-level failover handles destination-specific TCP failures.
-    if (!autoswitch || manuallySelected || selectedServer?.manualOnly ||
-        allServers.length <= 1) return;
-    const currentCheck = await pingWispServer(currentUrl, 2000);
+// The new primary pair is deliberately one-way and uses two independent transports:
+// Anura is preferred; if it is unavailable, select FastWARP Lab. Never auto-failback.
+async function switchFromAnuraToWarpLab(reason) {
+    if (localStorage.getItem('wispAutoswitch') === 'false') return false;
+    if (getSavedWispUrl() !== ANURA_WISP) return false;
 
-    if (currentCheck.success) {
-        console.log("Init: Current server is working:", currentUrl, currentCheck.latency + "ms");
+    const backup = await pingWispServer(FASTWARP_LAB_WISP, 8000);
+    if (!backup.success) {
+        console.warn("[StatSJ auto-switch] Anura is unavailable and FastWARP Lab did not pass its WebSocket check.", reason);
+        return false;
+    }
+
+    localStorage.setItem("proxServer", FASTWARP_LAB_WISP);
+    localStorage.removeItem("wispManualSelection");
+    console.warn("[StatSJ auto-switch] Anura unavailable; switching to standalone FastWARP Lab. No automatic failback.", reason);
+    notify('warning', 'Switched to FastWARP Lab', 'Anura is unavailable. Using the separate FastWARP Lab server.');
+    location.reload();
+    return true;
+}
+
+// Check Anura at startup. Other selectable servers, including the older pairs,
+// are left alone; FastWARP Lab is never automatically replaced by Anura.
+async function initializeWithBestServer() {
+    if (localStorage.getItem('wispAutoswitch') === 'false') return;
+    const currentUrl = getSavedWispUrl();
+
+    if (currentUrl === FASTWARP_LAB_WISP) return;
+    if (currentUrl !== ANURA_WISP) return;
+
+    const primary = await pingWispServer(ANURA_WISP, 4000);
+    if (primary.success) {
+        console.info("[StatSJ startup] Anura is available:", primary.latency + "ms");
         return;
     }
 
-    console.log("Init: Current server not responding, finding better server...");
-    const best = await findBestWispServer(allServers, currentUrl);
+    await switchFromAnuraToWarpLab("Anura failed its startup WebSocket health check");
+}
 
-    if (best && best !== currentUrl) {
-        console.log("Init: Auto-switching to faster server:", best);
-        localStorage.setItem("proxServer", best);
-        const serverName = allServers.find(s => s.url === best)?.name || 'Faster Server';
-        notify('info', 'Auto-switched', `Using ${serverName} for best performance`);
-    }
+// Monitor only Anura while it is selected. Two consecutive failures avoid
+// switching on a single transient health-check miss. Once switched, stay on
+// FastWARP Lab until the user manually selects another server.
+let anuraHealthMonitor = null;
+function startAnuraHealthMonitor() {
+    if (anuraHealthMonitor) clearInterval(anuraHealthMonitor);
+    if (localStorage.getItem('wispAutoswitch') === 'false') return;
+    let consecutiveFailures = 0;
+
+    const check = async () => {
+        if (document.visibilityState === "hidden" ||
+            getSavedWispUrl() !== ANURA_WISP ||
+            localStorage.getItem('wispAutoswitch') === 'false') return;
+
+        const result = await pingWispServer(ANURA_WISP, 4000);
+        if (getSavedWispUrl() !== ANURA_WISP) return;
+
+        if (result.success) {
+            consecutiveFailures = 0;
+            return;
+        }
+
+        consecutiveFailures++;
+        console.warn("[StatSJ auto-switch] Anura health check failed:", consecutiveFailures, "/ 2");
+        if (consecutiveFailures >= 2) {
+            await switchFromAnuraToWarpLab("Anura failed two consecutive health checks");
+        }
+    };
+
+    anuraHealthMonitor = setInterval(check, 20000);
+    window.addEventListener("pagehide", () => {
+        if (anuraHealthMonitor) clearInterval(anuraHealthMonitor);
+        anuraHealthMonitor = null;
+    }, { once: true });
 }
 
 // =====================================================
@@ -571,6 +620,9 @@ async function createWispTransport(wispUrl) {
 
     // Each selectable pair has an explicit primary and backup. Keep Anura as
     // a direct connection because it has already proven reliable in testing.
+    if (normalizedUrl === FASTWARP_LAB_WISP) {
+        return primary;
+    }
     if (normalizedUrl === FASTWISP_WISP) {
         return new WispFailoverTransport(primary, FASTWISP_WISP, WISPCLOUD_WISP);
     }
@@ -1369,6 +1421,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         startRenderWakeup();
 
         await initializeWithBestServer();
+        startAnuraHealthMonitor();
 
         if (!("serviceWorker" in navigator)) {
             throw new Error("This browser does not support service workers, which are required for proxied pages.");
