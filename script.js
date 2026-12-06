@@ -280,7 +280,9 @@ async function switchFromAnuraToWarpLab(reason) {
     if (localStorage.getItem('wispAutoswitch') === 'false') return false;
     if (getSavedWispUrl() !== ANURA_WISP) return false;
 
-    const backup = await pingWispServer(FASTWARP_LAB_WISP, 8000);
+    // Render may need time to wake from sleep; allow the same window as the
+    // background warm-up request rather than falsely rejecting a cold backup.
+    const backup = await pingWispServer(FASTWARP_LAB_WISP, 65000);
     if (!backup.success) {
         console.warn("[StatSJ auto-switch] Anura is unavailable and FastWARP Lab did not pass its WebSocket check.", reason);
         return false;
