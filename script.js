@@ -6,66 +6,94 @@ const FASTWARP_LAB_WISP = "wss://fastwisp-warp-lab.onrender.com/";
 const FASTWISP_WISP = "wss://fastwisp.onrender.com/wisp/";
 const WISPCLOUD_WISP = "wss://wispcloud.lucas0li0825.workers.dev/";
 
-const WISPCLOUD_AUTH_START = "https://wispcloud.lucas0li0825.workers.dev/auth/github";
+const SITE_AUTH_URL = "https://site-auth.lucas0li0825.workers.dev";
+const SITE_AUTH_TOKEN_KEY = "staticsjSiteToken";
 
-function readWispTicketExpiry(ticket) {
+async function siteAuthRequest(path, options = {}) {
+    const response = await fetch(SITE_AUTH_URL + path, {
+        ...options,
+        cache: "no-store"
+    });
+    let data = {};
+    try { data = await response.json(); } catch {}
+    if (!response.ok) {
+        throw new Error(data.error || `Site authentication returned HTTP ${response.status}.`);
+    }
+    return data;
+}
+
+async function isSiteTokenValid(token) {
     try {
-        const payloadPart = String(ticket || "").split(".")[0];
-        if (!payloadPart) return 0;
-        const base64 = payloadPart.replace(/-/g, "+").replace(/_/g, "/");
-        const padded = base64 + "=".repeat((4 - base64.length % 4) % 4);
-        const payload = JSON.parse(atob(padded));
-        return Number(payload.exp) || 0;
+        const result = await siteAuthRequest("/verify", {
+            method: "GET",
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        return result.valid === true;
     } catch {
-        return 0;
+        return false;
     }
 }
 
-function consumeWispTicketFromHash() {
-    const rawHash = location.hash.startsWith("#") ? location.hash.slice(1) : "";
-    if (!rawHash) return false;
-
-    const params = new URLSearchParams(rawHash);
-    const ticket = params.get("wisp_ticket");
-    if (!ticket) return false;
-
-    if (readWispTicketExpiry(ticket) > Math.floor(Date.now() / 1000)) {
-        sessionStorage.setItem("wispCloudTicket", ticket);
-        console.info("[WispCloud auth] GitHub sign-in ticket received.");
-    } else {
-        sessionStorage.removeItem("wispCloudTicket");
-        notify("error", "Sign-in expired", "Please sign in to WispCloud again.");
+async function ensureSiteUnlocked() {
+    const lock = document.getElementById("site-lock");
+    const app = document.getElementById("app");
+    const form = document.getElementById("site-lock-form");
+    const passwordInput = document.getElementById("site-lock-password");
+    const message = document.getElementById("site-lock-message");
+    const button = document.getElementById("site-lock-submit");
+    if (!lock || !app || !form || !passwordInput || !message || !button) {
+        throw new Error("The site password screen could not be initialized.");
     }
-    history.replaceState(null, "", location.pathname + location.search);
-    return true;
-}
 
-function getWispCloudTicket() {
-    const ticket = sessionStorage.getItem("wispCloudTicket");
-    if (!ticket || readWispTicketExpiry(ticket) <= Math.floor(Date.now() / 1000) + 15) {
-        sessionStorage.removeItem("wispCloudTicket");
-        return null;
+    app.hidden = true;
+    lock.hidden = false;
+
+    const unlock = () => {
+        passwordInput.value = "";
+        lock.hidden = true;
+        app.hidden = false;
+    };
+
+    const cachedToken = localStorage.getItem(SITE_AUTH_TOKEN_KEY);
+    if (cachedToken && await isSiteTokenValid(cachedToken)) {
+        unlock();
+        return true;
     }
-    return ticket;
+    if (cachedToken) {
+        localStorage.removeItem(SITE_AUTH_TOKEN_KEY);
+        message.textContent = "Your saved session expired. Enter the site password again.";
+    }
+
+    return new Promise(resolve => {
+        form.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (button.disabled) return;
+            button.disabled = true;
+            message.textContent = "Checking password…";
+            try {
+                const result = await siteAuthRequest("/login", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ password: passwordInput.value })
+                });
+                if (typeof result.token !== "string" || !await isSiteTokenValid(result.token)) {
+                    throw new Error("The authentication server returned an invalid session.");
+                }
+                localStorage.setItem(SITE_AUTH_TOKEN_KEY, result.token);
+                message.textContent = "";
+                unlock();
+                resolve(true);
+            } catch (error) {
+                message.textContent = error?.message || "Could not verify the password.";
+                passwordInput.focus();
+            } finally {
+                button.disabled = false;
+            }
+        });
+        passwordInput.focus();
+    });
 }
 
-function getAuthenticatedWispCloudUrl() {
-    const ticket = getWispCloudTicket();
-    if (!ticket) throw new Error("Sign in with GitHub before using WispCloud.");
-    const url = new URL(WISPCLOUD_WISP);
-    url.searchParams.set("ticket", ticket);
-    return normalizeWispUrl(url.href);
-}
-
-function beginWispCloudLoginIfNeeded() {
-    const selected = getSavedWispUrl();
-    const needsWispCloud = selected === WISPCLOUD_WISP || selected === FASTWISP_WISP;
-    if (!needsWispCloud || getWispCloudTicket()) return false;
-
-    sessionStorage.setItem("wispCloudReturnUrl", selected);
-    location.assign(WISPCLOUD_AUTH_START);
-    return true;
-}
 
 const WISP_JS_WISP = "wss://wisp-js-zls4.onrender.com/wisp/";
 const WORKER_WISP = "wss://worker.lucas0li0825.workers.dev/wisp/";
@@ -278,10 +306,7 @@ function pingWispServer(url, timeout = 2000) {
         };
         const timer = setTimeout(() => finish(false), timeout);
         try {
-            const pingUrl = url === WISPCLOUD_WISP && getWispCloudTicket()
-                ? getAuthenticatedWispCloudUrl()
-                : url;
-            ws = new WebSocket(pingUrl);
+            ws = new WebSocket(url);
             ws.onopen = () => finish(true);
             ws.onerror = () => finish(false);
         } catch {
@@ -688,10 +713,8 @@ class WispFailoverTransport {
 async function createWispTransport(wispUrl) {
     const normalizedUrl = normalizeWispUrl(wispUrl);
     const Client = await loadTransportModule();
-    const cloudUrl = (normalizedUrl === WISPCLOUD_WISP || normalizedUrl === FASTWISP_WISP)
-        ? getAuthenticatedWispCloudUrl()
-        : WISPCLOUD_WISP;
-    const primaryUrl = normalizedUrl === WISPCLOUD_WISP ? cloudUrl : normalizedUrl;
+    const cloudUrl = WISPCLOUD_WISP;
+    const primaryUrl = normalizedUrl;
     const primary = new Client({ wisp: primaryUrl });
 
     // Each selectable pair has an explicit primary and backup. Keep Anura as
@@ -1493,8 +1516,7 @@ function waitForServiceWorkerControl(timeoutMs = 12000) {
 // =====================================================
 document.addEventListener('DOMContentLoaded', async function () {
     try {
-        consumeWispTicketFromHash();
-        if (beginWispCloudLoginIfNeeded()) return;
+        if (!(await ensureSiteUnlocked())) return;
 
         // Wake Render in the background without overriding the selected relay.
         startRenderWakeup();
