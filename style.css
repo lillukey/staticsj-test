@@ -150,3 +150,94 @@ input.bar::placeholder{color:var(--muted)}
     opacity: 1;
     background: rgba(32,33,36,.92);
 }
+
+
+/* Site-wide password screen (client-side convenience gate). */
+#app[hidden], .site-lock[hidden] { display: none !important; }
+.site-lock {
+    position: fixed;
+    inset: 0;
+    z-index: 20000;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: radial-gradient(ellipse at top, #202735 0%, #11151d 58%, #0c0f15 100%);
+    color: #f4f6fb;
+}
+.site-lock-card {
+    width: min(100%, 390px);
+    padding: 34px;
+    border: 1px solid #ffffff20;
+    border-radius: 20px;
+    background: #191f2bef;
+    box-shadow: 0 24px 80px #0008;
+}
+.site-lock-mark {
+    display: grid;
+    place-items: center;
+    width: 46px;
+    height: 46px;
+    margin-bottom: 24px;
+    border: 1px solid #6da8ff55;
+    border-radius: 14px;
+    background: #3478df22;
+    color: #8bbaff;
+    font-size: 18px;
+}
+.site-lock-eyebrow {
+    margin: 0 0 9px;
+    color: #8bbaff;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .16em;
+}
+.site-lock-card h1 {
+    margin: 0 0 8px;
+    font-size: 27px;
+    font-weight: 600;
+    letter-spacing: -.03em;
+}
+.site-lock-description {
+    margin: 0 0 26px;
+    color: #aab4c4;
+    font-size: 13px;
+    line-height: 1.5;
+}
+#site-lock-form { display: grid; gap: 10px; }
+#site-lock-form label { color: #dce4f1; font-size: 12px; font-weight: 500; }
+#site-lock-password {
+    width: 100%;
+    height: 44px;
+    padding: 0 13px;
+    border: 1px solid #3a4658;
+    border-radius: 9px;
+    outline: none;
+    background: #101621;
+    color: #fff;
+}
+#site-lock-password:focus {
+    border-color: #6da8ff;
+    box-shadow: 0 0 0 3px #6da8ff22;
+}
+#site-lock-submit {
+    height: 44px;
+    margin-top: 5px;
+    border: 0;
+    border-radius: 9px;
+    background: #377ee2;
+    color: #fff;
+    font-weight: 600;
+    cursor: pointer;
+}
+#site-lock-submit:hover { background: #286bc8; }
+#site-lock-submit:disabled { cursor: wait; opacity: .65; }
+#site-lock-message {
+    min-height: 18px;
+    margin: 4px 0 0;
+    color: #ffb4a9;
+    font-size: 12px;
+    line-height: 1.5;
+}
+@media(max-width:480px) {
+    .site-lock-card { padding: 28px 23px; }
+}
