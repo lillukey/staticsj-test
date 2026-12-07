@@ -5,6 +5,68 @@ const ANURA_WISP = "wss://anura.pro/";
 const FASTWARP_LAB_WISP = "wss://fastwisp-warp-lab.onrender.com/";
 const FASTWISP_WISP = "wss://fastwisp.onrender.com/wisp/";
 const WISPCLOUD_WISP = "wss://wispcloud.lucas0li0825.workers.dev/";
+
+const WISPCLOUD_AUTH_START = "https://wispcloud.lucas0li0825.workers.dev/auth/github";
+
+function readWispTicketExpiry(ticket) {
+    try {
+        const payloadPart = String(ticket || "").split(".")[0];
+        if (!payloadPart) return 0;
+        const base64 = payloadPart.replace(/-/g, "+").replace(/_/g, "/");
+        const padded = base64 + "=".repeat((4 - base64.length % 4) % 4);
+        const payload = JSON.parse(atob(padded));
+        return Number(payload.exp) || 0;
+    } catch {
+        return 0;
+    }
+}
+
+function consumeWispTicketFromHash() {
+    const rawHash = location.hash.startsWith("#") ? location.hash.slice(1) : "";
+    if (!rawHash) return false;
+
+    const params = new URLSearchParams(rawHash);
+    const ticket = params.get("wisp_ticket");
+    if (!ticket) return false;
+
+    if (readWispTicketExpiry(ticket) > Math.floor(Date.now() / 1000)) {
+        sessionStorage.setItem("wispCloudTicket", ticket);
+        console.info("[WispCloud auth] GitHub sign-in ticket received.");
+    } else {
+        sessionStorage.removeItem("wispCloudTicket");
+        notify("error", "Sign-in expired", "Please sign in to WispCloud again.");
+    }
+    history.replaceState(null, "", location.pathname + location.search);
+    return true;
+}
+
+function getWispCloudTicket() {
+    const ticket = sessionStorage.getItem("wispCloudTicket");
+    if (!ticket || readWispTicketExpiry(ticket) <= Math.floor(Date.now() / 1000) + 15) {
+        sessionStorage.removeItem("wispCloudTicket");
+        return null;
+    }
+    return ticket;
+}
+
+function getAuthenticatedWispCloudUrl() {
+    const ticket = getWispCloudTicket();
+    if (!ticket) throw new Error("Sign in with GitHub before using WispCloud.");
+    const url = new URL(WISPCLOUD_WISP);
+    url.searchParams.set("ticket", ticket);
+    return normalizeWispUrl(url.href);
+}
+
+function beginWispCloudLoginIfNeeded() {
+    const selected = getSavedWispUrl();
+    const needsWispCloud = selected === WISPCLOUD_WISP || selected === FASTWISP_WISP;
+    if (!needsWispCloud || getWispCloudTicket()) return false;
+
+    sessionStorage.setItem("wispCloudReturnUrl", selected);
+    location.assign(WISPCLOUD_AUTH_START);
+    return true;
+}
+
 const WISP_JS_WISP = "wss://wisp-js-zls4.onrender.com/wisp/";
 const WORKER_WISP = "wss://worker.lucas0li0825.workers.dev/wisp/";
 const MY_WISP_ALTERNATIVE = "wss://my-wisp-iy59.onrender.com/wisp/";
@@ -216,7 +278,10 @@ function pingWispServer(url, timeout = 2000) {
         };
         const timer = setTimeout(() => finish(false), timeout);
         try {
-            ws = new WebSocket(url);
+            const pingUrl = url === WISPCLOUD_WISP && getWispCloudTicket()
+                ? getAuthenticatedWispCloudUrl()
+                : url;
+            ws = new WebSocket(pingUrl);
             ws.onopen = () => finish(true);
             ws.onerror = () => finish(false);
         } catch {
@@ -623,7 +688,11 @@ class WispFailoverTransport {
 async function createWispTransport(wispUrl) {
     const normalizedUrl = normalizeWispUrl(wispUrl);
     const Client = await loadTransportModule();
-    const primary = new Client({ wisp: normalizedUrl });
+    const cloudUrl = (normalizedUrl === WISPCLOUD_WISP || normalizedUrl === FASTWISP_WISP)
+        ? getAuthenticatedWispCloudUrl()
+        : WISPCLOUD_WISP;
+    const primaryUrl = normalizedUrl === WISPCLOUD_WISP ? cloudUrl : normalizedUrl;
+    const primary = new Client({ wisp: primaryUrl });
 
     // Each selectable pair has an explicit primary and backup. Keep Anura as
     // a direct connection because it has already proven reliable in testing.
@@ -631,7 +700,7 @@ async function createWispTransport(wispUrl) {
         return primary;
     }
     if (normalizedUrl === FASTWISP_WISP) {
-        return new WispFailoverTransport(primary, FASTWISP_WISP, WISPCLOUD_WISP);
+        return new WispFailoverTransport(primary, FASTWISP_WISP, cloudUrl);
     }
     if (normalizedUrl === WISP_JS_WISP) {
         return new WispFailoverTransport(primary, WISP_JS_WISP, WORKER_WISP);
@@ -1424,6 +1493,9 @@ function waitForServiceWorkerControl(timeoutMs = 12000) {
 // =====================================================
 document.addEventListener('DOMContentLoaded', async function () {
     try {
+        consumeWispTicketFromHash();
+        if (beginWispCloudLoginIfNeeded()) return;
+
         // Wake Render in the background without overriding the selected relay.
         startRenderWakeup();
 
