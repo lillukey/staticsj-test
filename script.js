@@ -1621,11 +1621,6 @@ function setWisp(url) {
     // must not silently replace it with Anura or another server.
     localStorage.setItem('wispManualSelection', 'true');
 
-    if (oldUrl !== url) {
-        const serverName = getAllWispServers().find(s => s.url === url)?.name ?? 'Custom Server';
-        notify('success', 'Proxy Changed', `Switching to ${serverName}...`);
-    }
-
     // The reload re-runs setupTransport() with the new URL
     setTimeout(() => location.reload(), 600);
 }
