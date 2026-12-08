@@ -854,11 +854,8 @@ async function setupTransport(wispUrl) {
     console.info("[StatSJ transport] Libcurl transport configured:", wispUrl);
 }
 
-async function getSharedScramjet(serviceWorker, onControllerReady) {
-    if (sharedScramjet) {
-        onControllerReady?.(sharedScramjet);
-        return sharedScramjet;
-    }
+async function getSharedScramjet(serviceWorker) {
+    if (sharedScramjet) return sharedScramjet;
 
     const Controller = window.$scramjetController?.Controller;
     const defaultConfigDev = window.$scramjet?.defaultConfigDev;
@@ -898,10 +895,6 @@ async function getSharedScramjet(serviceWorker, onControllerReady) {
     sharedScramjet.setTransport(transport);
     await sharedScramjet.wait();
     sharedScramjetReady = true;
-
-    // Show the local New Tab page as soon as the controller can create frames.
-    // The first remote navigation remains gated on the real Wisp handshake below.
-    onControllerReady?.(sharedScramjet);
 
     await primeWispTransport(transport);
     console.info("[StatSJ startup] Scramjet 2.x Controller and Wisp transport ready:", {
@@ -1004,6 +997,28 @@ async function initializeBrowser() {
             </div>
             <div class="loading-bar-container"><div class="loading-bar" id="loading-bar"></div></div>
             <div class="iframe-container" id="iframe-container">
+                <section id="local-start-page" class="local-start-page" aria-label="New Tab">
+                    <div class="local-start-content">
+                        <div class="local-clock" id="local-start-clock">--:--</div>
+                        <div class="local-date" id="local-start-date"></div>
+                        <div class="proxy-unavailable-warning" id="proxy-unavailable-warning" role="alert" aria-live="polite">
+                            <span class="proxy-warning-icon" aria-hidden="true">!</span>
+                            <div>
+                                <strong>Proxy not connected</strong>
+                                <p>The browser is ready, but searches and websites will not load until the selected server connects.</p>
+                            </div>
+                        </div>
+                        <form class="local-search-box" id="local-search-form">
+                            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                            <input type="text" id="local-search-input" placeholder="Search Google or type a URL" autocomplete="off" aria-label="Search">
+                            <select id="local-search-engine" aria-label="Search engine">
+                                <option value="https://www.google.com/search?q=">Google</option>
+                                <option value="https://duckduckgo.com/?q=">DuckDuckGo</option>
+                                <option value="https://search.brave.com/search?q=">Brave</option>
+                            </select>
+                        </form>
+                    </div>
+                </section>
                 <div id="error" class="message-container" style="display: none;">
                     <div class="message-content">
                         <h1>Page is taking too long</h1>
@@ -1021,7 +1036,6 @@ async function initializeBrowser() {
         reloadBtn: document.getElementById('reload-btn'),
         addrBar: document.getElementById('address-bar'),
     };
-    elements.addrBar.disabled = true;
 
     elements.backBtn.onclick = () => getActiveTab()?.frame.back();
     elements.fwdBtn.onclick = () => getActiveTab()?.frame.forward();
@@ -1036,6 +1050,51 @@ async function initializeBrowser() {
 
     elements.addrBar.onkeyup = (e) => e.key === 'Enter' && handleSubmit();
     elements.addrBar.onfocus = () => elements.addrBar.select();
+
+    // The initial New Tab view is ordinary page DOM, not a Scramjet frame.
+    // It therefore renders even while the service worker or Wisp transport is starting.
+    const localSearchEngine = document.getElementById("local-search-engine");
+    const allowedSearchEngines = [
+        "https://www.google.com/search?q=",
+        "https://duckduckgo.com/?q=",
+        "https://search.brave.com/search?q="
+    ];
+    const savedSearchEngine = localStorage.getItem("searchEngine");
+    localSearchEngine.value = allowedSearchEngines.includes(savedSearchEngine)
+        ? savedSearchEngine
+        : allowedSearchEngines[0];
+    localSearchEngine.addEventListener("change", () => {
+        if (allowedSearchEngines.includes(localSearchEngine.value)) {
+            localStorage.setItem("searchEngine", localSearchEngine.value);
+        }
+    });
+
+    const localSearchForm = document.getElementById("local-search-form");
+    localSearchForm.addEventListener("submit", event => {
+        event.preventDefault();
+        const query = document.getElementById("local-search-input").value.trim();
+        if (!query) return;
+
+        if (!initialWispHandshakeSucceeded || !getActiveTab()) {
+            notify("warning", "Proxy not connected",
+                "Your search is ready, but it cannot be sent until the selected server connects.");
+            return;
+        }
+
+        const looksLikeUrl = /^https?:\\/\\/\\S+$/i.test(query) || /^[^\\s\\/]+\\.[^\\s]{2,}$/.test(query);
+        handleSubmit(looksLikeUrl ? query :
+            localSearchEngine.value + encodeURIComponent(query));
+    });
+
+    const updateLocalClock = () => {
+        const now = new Date();
+        document.getElementById("local-start-clock").textContent =
+            now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
+        document.getElementById("local-start-date").textContent =
+            now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+    };
+    updateLocalClock();
+    setInterval(updateLocalClock, 1000);
 
     // Let users inspect a page that may have rendered even if its load event never fired.
     document.getElementById('continue-page-btn').onclick = () => {
@@ -1186,6 +1245,7 @@ function createTab(makeActive = true) {
     });
 
     tabs.push(tab);
+    document.getElementById("local-start-page")?.remove();
     const addressBar = document.getElementById("address-bar");
     if (addressBar) addressBar.disabled = false;
     document.getElementById("iframe-container").appendChild(frame.frame);
@@ -1304,7 +1364,11 @@ function updateAddressBar() {
 
 function handleSubmit(url) {
     const tab = getActiveTab();
-    if (!tab) return;
+    if (!initialWispHandshakeSucceeded || !tab) {
+        notify("warning", "Proxy not connected",
+            "Searches and websites will work once the selected server has connected.");
+        return;
+    }
 
     let input = (url ?? document.getElementById("address-bar").value).trim();
     if (!input) return;
@@ -1673,9 +1737,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         // The controller and its initial Wisp handshake must finish before
         // the first frame is allowed to navigate.
-        await getSharedScramjet(controllingWorker, () => {
-            if (tabs.length === 0) createTab(true);
-        });
+        await getSharedScramjet(controllingWorker);
         initialWispHandshakeSucceeded = true;
         console.info("[StatSJ startup] Scramjet 2.x transport ready.");
 
@@ -1688,17 +1750,6 @@ document.addEventListener('DOMContentLoaded', async function () {
         showWispConnectionNotice("connected", getSavedWispUrl());
     } catch (err) {
         console.error("[StatSJ startup] Initialization failed:", err);
-
-        // If Scramjet initialized but Wisp did not, still show the local start
-        // page and browser controls instead of replacing the whole app with an error.
-        if (sharedScramjetReady && tabs.length === 0) {
-            try {
-                createTab(true);
-                checkHashParameters();
-            } catch (frameError) {
-                console.error("[StatSJ startup] Could not create the local start tab:", frameError);
-            }
-        }
 
         showWispConnectionNotice(
             "failed",
