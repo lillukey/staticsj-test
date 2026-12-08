@@ -152,50 +152,7 @@ input.bar::placeholder{color:var(--muted)}
 }
 
 
-/* Startup shell stays visible while the Wisp connection is being established. */
-.startup-placeholder {
-    position: absolute;
-    inset: 0;
-    z-index: 5;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-    background: #f8f9fa;
-    text-align: center;
-}
-.startup-placeholder-card {
-    width: min(100%, 440px);
-    padding: 28px;
-    border: 1px solid #e8eaed;
-    border-radius: 16px;
-    background: #fff;
-    box-shadow: 0 4px 18px #2021240d;
-}
-.startup-placeholder-card h1 {
-    margin: 14px 0 8px;
-    color: #202124;
-    font-size: 19px;
-    font-weight: 500;
-}
-.startup-placeholder-card p {
-    margin: 0;
-    color: #5f6368;
-    font-size: 13px;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-}
-.startup-spinner {
-    width: 28px;
-    height: 28px;
-    margin: 0 auto;
-    border: 3px solid #d2e3fc;
-    border-top-color: #1a73e8;
-    border-radius: 50%;
-    animation: stat-sj-spin .8s linear infinite;
-}
-@keyframes stat-sj-spin { to { transform: rotate(360deg); } }
-.startup-placeholder-actions,
+/* Actions on the failed-connection toast. */
 .wisp-connection-actions {
     display: flex;
     flex-wrap: wrap;
@@ -203,7 +160,6 @@ input.bar::placeholder{color:var(--muted)}
     gap: 8px;
     margin-top: 14px;
 }
-.startup-placeholder-actions button,
 .wisp-connection-actions button {
     min-height: 32px;
     padding: 6px 11px;
@@ -214,7 +170,6 @@ input.bar::placeholder{color:var(--muted)}
     font-size: 12px;
     cursor: pointer;
 }
-.startup-placeholder-actions button:first-child,
 .wisp-connection-actions button:first-child {
     border-color: #1a73e8;
     background: #1a73e8;
@@ -296,7 +251,6 @@ input.bar::placeholder{color:var(--muted)}
     overflow-wrap: anywhere;
 }
 @media (prefers-reduced-motion: reduce) {
-    .startup-spinner,
     .wisp-connection-icon.is-spinning { animation: none; }
     .wisp-connection-notice { transition: none; }
 }

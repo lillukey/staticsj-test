@@ -373,10 +373,6 @@ async function switchFromAnuraToWarpLab(reason) {
                 FASTWARP_LAB_WISP,
                 "Anura did not respond. Checking the separate FastWARP Lab backup…"
             );
-            updateStartupPlaceholder(
-                "Checking backup server",
-                "Anura did not respond. StatSJ is checking FastWARP Lab while keeping the browser interface available."
-            );
         }
 
         // Render may need time to wake from sleep; do this in the background
@@ -858,8 +854,11 @@ async function setupTransport(wispUrl) {
     console.info("[StatSJ transport] Libcurl transport configured:", wispUrl);
 }
 
-async function getSharedScramjet(serviceWorker) {
-    if (sharedScramjet) return sharedScramjet;
+async function getSharedScramjet(serviceWorker, onControllerReady) {
+    if (sharedScramjet) {
+        onControllerReady?.(sharedScramjet);
+        return sharedScramjet;
+    }
 
     const Controller = window.$scramjetController?.Controller;
     const defaultConfigDev = window.$scramjet?.defaultConfigDev;
@@ -899,6 +898,11 @@ async function getSharedScramjet(serviceWorker) {
     sharedScramjet.setTransport(transport);
     await sharedScramjet.wait();
     sharedScramjetReady = true;
+
+    // Show the local New Tab page as soon as the controller can create frames.
+    // The first remote navigation remains gated on the real Wisp handshake below.
+    onControllerReady?.(sharedScramjet);
+
     await primeWispTransport(transport);
     console.info("[StatSJ startup] Scramjet 2.x Controller and Wisp transport ready:", {
         controllerVersion: window.$scramjetController.VERSION,
@@ -981,36 +985,6 @@ function handleFullscreenEscape(event) {
 // =====================================================
 // INITIALIZATION
 // =====================================================
-function updateStartupPlaceholder(title, message, failed = false) {
-    const placeholder = document.getElementById("startup-placeholder");
-    if (!placeholder) return;
-
-    const heading = document.getElementById("startup-placeholder-title");
-    const detail = document.getElementById("startup-placeholder-message");
-    const spinner = document.getElementById("startup-spinner");
-    const actions = document.getElementById("startup-placeholder-actions");
-
-    if (heading) heading.textContent = title;
-    if (detail) detail.textContent = message;
-    if (spinner) spinner.style.display = failed ? "none" : "block";
-    if (!actions) return;
-
-    actions.replaceChildren();
-    if (failed) {
-        const retry = document.createElement("button");
-        retry.type = "button";
-        retry.textContent = "Retry connection";
-        retry.addEventListener("click", () => location.reload());
-
-        const settings = document.createElement("button");
-        settings.type = "button";
-        settings.textContent = "Server settings";
-        settings.addEventListener("click", () => openSettings());
-
-        actions.append(retry, settings);
-    }
-}
-
 async function initializeBrowser() {
     const root = document.getElementById("app");
     root.innerHTML = `
@@ -1030,14 +1004,6 @@ async function initializeBrowser() {
             </div>
             <div class="loading-bar-container"><div class="loading-bar" id="loading-bar"></div></div>
             <div class="iframe-container" id="iframe-container">
-                <div id="startup-placeholder" class="startup-placeholder" role="status" aria-live="polite">
-                    <div class="startup-placeholder-card">
-                        <div class="startup-spinner" id="startup-spinner"></div>
-                        <h1 id="startup-placeholder-title">Starting StatSJ</h1>
-                        <p id="startup-placeholder-message">Connecting to your selected proxy server…</p>
-                        <div id="startup-placeholder-actions" class="startup-placeholder-actions"></div>
-                    </div>
-                </div>
                 <div id="error" class="message-container" style="display: none;">
                     <div class="message-content">
                         <h1>Page is taking too long</h1>
@@ -1220,7 +1186,6 @@ function createTab(makeActive = true) {
     });
 
     tabs.push(tab);
-    document.getElementById("startup-placeholder")?.remove();
     const addressBar = document.getElementById("address-bar");
     if (addressBar) addressBar.disabled = false;
     document.getElementById("iframe-container").appendChild(frame.frame);
@@ -1672,10 +1637,6 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     const initiallySelectedWisp = getSavedWispUrl();
     showWispConnectionNotice("connecting", initiallySelectedWisp);
-    updateStartupPlaceholder(
-        "Starting StatSJ",
-        "Connecting to " + getWispServerName(initiallySelectedWisp) + ". The browser interface is ready while the proxy starts."
-    );
 
     // Wake Render and check Anura without waiting for the long backup wake-up.
     startRenderWakeup();
@@ -1712,7 +1673,9 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         // The controller and its initial Wisp handshake must finish before
         // the first frame is allowed to navigate.
-        await getSharedScramjet(controllingWorker);
+        await getSharedScramjet(controllingWorker, () => {
+            if (tabs.length === 0) createTab(true);
+        });
         initialWispHandshakeSucceeded = true;
         console.info("[StatSJ startup] Scramjet 2.x transport ready.");
 
@@ -1738,13 +1701,6 @@ document.addEventListener('DOMContentLoaded', async function () {
         }
 
         if (tabs.length === 0) {
-            updateStartupPlaceholder(
-                "Proxy not connected",
-                "The browser interface is ready, but StatSJ could not connect to " +
-                    getWispServerName(getSavedWispUrl()) + ". " +
-                    String(err?.message ?? err ?? "An unknown startup error occurred."),
-                true
-            );
         }
 
         showWispConnectionNotice(
