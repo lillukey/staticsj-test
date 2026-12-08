@@ -6,28 +6,14 @@
   <meta name="theme-color" content="#ffffff">
   <title>Slow Sunday Notes</title>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="style.css?v=20261207-site-gate01">
+  <link rel="stylesheet" href="style.css?v=20261207-no-login01">
   <!-- Scramjet 2.x runtime and matching Controller API. Keep versions pinned together. -->
   <script src="https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet@2.1.0/dist/scramjet.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet-controller@0.1.0/dist/controller.api.js"></script>
-  <script src="script.js?v=20261207-site-gate01" defer></script>
+  <script src="script.js?v=20261207-no-login01" defer></script>
 </head>
 <body>
-  <main id="site-lock" class="site-lock" role="dialog" aria-modal="true" aria-labelledby="site-lock-title">
-    <div class="site-lock-card">
-      <div class="site-lock-mark"><i class="fa-solid fa-lock"></i></div>
-      <p class="site-lock-eyebrow">PRIVATE ACCESS</p>
-      <h1 id="site-lock-title">Welcome back</h1>
-      <p class="site-lock-description">Enter the site password to continue.</p>
-      <form id="site-lock-form">
-        <label for="site-lock-password">Password</label>
-        <input id="site-lock-password" type="password" autocomplete="current-password" required>
-        <button id="site-lock-submit" type="submit">Unlock site</button>
-        <p id="site-lock-message" role="status" aria-live="polite"></p>
-      </form>
-    </div>
-  </main>
-  <main id="app" hidden></main>
+  <main id="app"></main>
   <section class="wisp-settings-modal hidden" id="wisp-settings-modal" aria-label="Connection settings">
     <div class="settings-card">
       <header class="settings-header">
