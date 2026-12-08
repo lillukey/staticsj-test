@@ -14,16 +14,24 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+const RETRYABLE_CURL_ERROR_CODES = new Set([28, 35, 52, 56]);
+const RETRYABLE_SCRAMJET_ERROR_PATTERN =
+  /error\s+code\s*[:=]?\s*(?:28|35|52|56)\b|timed\s+out|empty\s+reply|connection\s+reset|SSL connect error/i;
+
 function isRetryableScramjetError(error, seen = new Set()) {
   if (!error || (typeof error !== "object" && typeof error !== "string")) {
-    return /error\s+code\s*[:=]?\s*35|SSL connect error/i.test(String(error));
+    return RETRYABLE_SCRAMJET_ERROR_PATTERN.test(String(error));
+  }
+
+  if (typeof error === "string") {
+    return RETRYABLE_SCRAMJET_ERROR_PATTERN.test(error);
   }
 
   if (seen.has(error)) return false;
   seen.add(error);
 
-  if (error.code === 35) return true;
-  if (/error\s+code\s*[:=]?\s*35|SSL connect error/i.test(
+  if (RETRYABLE_CURL_ERROR_CODES.has(Number(error.code))) return true;
+  if (RETRYABLE_SCRAMJET_ERROR_PATTERN.test(
     String(error.message || error)
   )) {
     return true;
@@ -47,17 +55,17 @@ async function routeWithScramjetRetry(event) {
       if (canRetry && response.status === 500) {
         try {
           const responseText = await response.clone().text();
-          hasTransientResponseError = /error\s+code\s*[:=]?\s*35/i.test(responseText);
+          hasTransientResponseError = isRetryableScramjetError(responseText);
         } catch {
           // If the diagnostic body cannot be read, preserve the original response.
         }
       }
 
-      if (!hasTransientResponseError || retries >= 3) {
+      if (!hasTransientResponseError || retries >= 2) {
         return response;
       }
     } catch (error) {
-      if (!canRetry || !isRetryableScramjetError(error) || retries >= 3) {
+      if (!canRetry || !isRetryableScramjetError(error) || retries >= 2) {
         throw error;
       }
     }
