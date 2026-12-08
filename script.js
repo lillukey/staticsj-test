@@ -1081,7 +1081,7 @@ async function initializeBrowser() {
             return;
         }
 
-        const looksLikeUrl = /^https?:\\/\\/\\S+$/i.test(query) || /^[^\\s\\/]+\\.[^\\s]{2,}$/.test(query);
+        const looksLikeUrl = /^https?:\/\/\S+$/i.test(query) || /^[^\s\/]+\.[^\s]{2,}$/.test(query);
         handleSubmit(looksLikeUrl ? query :
             localSearchEngine.value + encodeURIComponent(query));
     });
