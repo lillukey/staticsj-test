@@ -1700,9 +1700,6 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
         }
 
-        if (tabs.length === 0) {
-        }
-
         showWispConnectionNotice(
             "failed",
             getSavedWispUrl(),
