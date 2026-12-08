@@ -37,7 +37,7 @@ const LIBCURL_MODULE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/libcur
 const SCRAMJET_CORE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet@2.1.0/dist/scramjet.js";
 const SCRAMJET_WASM_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet@2.1.0/dist/scramjet.wasm";
 const SCRAMJET_INJECT_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet-controller@0.1.0/dist/controller.inject.js";
-const SERVICE_WORKER_SCRIPT = "sw.js?v=20261208-startup01";
+const SERVICE_WORKER_SCRIPT = "sw.js?v=20261208-startup02";
 
 // Destination routing decisions survive transport recreation and page reloads.
 // Cache is hostname-based because the same host generally has the same relay reachability.
@@ -810,39 +810,12 @@ async function createWispTransport(wispUrl) {
     return withTransientInitializationRetry(primary);
 }
 
-// Initialize the active Libcurl client and complete a real lightweight request
-// before any browser frame can issue navigation fetches. The request traverses
-// this transport, so it also waits for the transport's initial Wisp handshake.
-async function primeWispTransport(transport) {
+// Initialize the selected Libcurl client before browser frames issue navigation
+// fetches. Do not send a separate HTTPS warmup request: real navigation requests
+// use the service worker's existing transient-error retry handling.
+async function initializeWispTransport(transport) {
     if (typeof transport.init === "function") {
         await transport.init();
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-
-    try {
-        const response = await transport.request(
-            new URL("https://www.google.com/generate_204"),
-            "GET",
-            null,
-            [],
-            controller.signal
-        );
-
-        try {
-            await response?.body?.cancel?.();
-        } catch {}
-
-        console.info("[StatSJ startup] Initial Wisp transport handshake completed.");
-    } catch (error) {
-        if (controller.signal.aborted) {
-            throw new Error("Initial Wisp transport handshake timed out after 12 seconds.");
-        }
-        throw new Error("Initial Wisp transport handshake failed: " +
-            String(error?.message || error));
-    } finally {
-        clearTimeout(timeout);
     }
 }
 
@@ -850,7 +823,7 @@ async function setupTransport(wispUrl) {
     if (!sharedScramjet) throw new Error("Scramjet Controller has not been initialized.");
     const transport = await createWispTransport(wispUrl);
     sharedScramjet.setTransport(transport);
-    await primeWispTransport(transport);
+    await initializeWispTransport(transport);
     console.info("[StatSJ transport] Libcurl transport configured:", wispUrl);
 }
 
@@ -894,9 +867,8 @@ async function getSharedScramjet(serviceWorker) {
     });
     sharedScramjet.setTransport(transport);
     await sharedScramjet.wait();
+    await initializeWispTransport(transport);
     sharedScramjetReady = true;
-
-    await primeWispTransport(transport);
     console.info("[StatSJ startup] Scramjet 2.x Controller and Wisp transport ready:", {
         controllerVersion: window.$scramjetController.VERSION,
         coreVersion: window.$scramjet.versionInfo?.version,
@@ -1087,10 +1059,14 @@ async function initializeBrowser() {
     });
 
     const updateLocalClock = () => {
+        const clockElement = document.getElementById("local-start-clock");
+        const dateElement = document.getElementById("local-start-date");
+        if (!clockElement || !dateElement) return;
+
         const now = new Date();
-        document.getElementById("local-start-clock").textContent =
+        clockElement.textContent =
             now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
-        document.getElementById("local-start-date").textContent =
+        dateElement.textContent =
             now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
     };
     updateLocalClock();
