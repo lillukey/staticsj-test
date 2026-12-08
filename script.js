@@ -203,6 +203,8 @@ const notify = (type, title, message) => {
 // =====================================================
 
 // Ping a wisp server to check if it's responsive
+// Every health probe owns a fresh WebSocket and closes only that socket.
+// It never reuses or closes the active Libcurl transport connection.
 function pingWispServer(url, timeout = 2000) {
     return new Promise((resolve) => {
         const start = Date.now();
@@ -220,6 +222,7 @@ function pingWispServer(url, timeout = 2000) {
             ws = new WebSocket(url);
             ws.onopen = () => finish(true);
             ws.onerror = () => finish(false);
+            ws.onclose = () => finish(false);
         } catch {
             finish(false);
         }
@@ -621,6 +624,61 @@ class WispFailoverTransport {
     }
 }
 
+function isTransientInitializationError(error, seen = new Set()) {
+    if (!error || (typeof error !== "object" && typeof error !== "function") || seen.has(error)) {
+        return false;
+    }
+    seen.add(error);
+
+    if (Number(error.code) === 35) return true;
+
+    const message = String(error.message || error);
+    if (/\\bcode\\s*[:=]?\\s*35\\b/i.test(message)) return true;
+
+    return isTransientInitializationError(error.cause, seen) ||
+        isTransientInitializationError(error.primaryError, seen);
+}
+
+// Keep the single retry at the transport boundary so it covers direct and
+// failover transports without duplicating retry behavior in navigation code.
+function withTransientInitializationRetry(client) {
+    return {
+        get ready() {
+            return Boolean(client.ready);
+        },
+        get fallbackUrl() {
+            return client.fallbackUrl;
+        },
+        init(...args) {
+            return client.init(...args);
+        },
+        meta(...args) {
+            return client.meta(...args);
+        },
+        async request(...args) {
+            try {
+                return await client.request(...args);
+            } catch (error) {
+                const signal = args[4];
+                if (!isTransientInitializationError(error) || signal?.aborted) {
+                    throw error;
+                }
+
+                console.warn("[StatSJ transport] Initial curl error 35; retrying once after 150ms.");
+                await new Promise(resolve => setTimeout(resolve, 150));
+                if (signal?.aborted) {
+                    throw new DOMException("The operation was aborted.", "AbortError");
+                }
+
+                return client.request(...args);
+            }
+        },
+        connect(...args) {
+            return client.connect(...args);
+        }
+    };
+}
+
 async function createWispTransport(wispUrl) {
     const normalizedUrl = normalizeWispUrl(wispUrl);
     const Client = await loadTransportModule();
@@ -631,21 +689,62 @@ async function createWispTransport(wispUrl) {
     // Each selectable pair has an explicit primary and backup. Keep Anura as
     // a direct connection because it has already proven reliable in testing.
     if (normalizedUrl === FASTWARP_LAB_WISP) {
-        return primary;
+        return withTransientInitializationRetry(primary);
     }
     if (normalizedUrl === FASTWISP_WISP) {
-        return new WispFailoverTransport(primary, FASTWISP_WISP, cloudUrl);
+        return withTransientInitializationRetry(
+            new WispFailoverTransport(primary, FASTWISP_WISP, cloudUrl)
+        );
     }
     if (normalizedUrl === WISP_JS_WISP) {
-        return new WispFailoverTransport(primary, WISP_JS_WISP, WORKER_WISP);
+        return withTransientInitializationRetry(
+            new WispFailoverTransport(primary, WISP_JS_WISP, WORKER_WISP)
+        );
     }
-    return primary;
+    return withTransientInitializationRetry(primary);
+}
+
+// Initialize the active Libcurl client and complete a real lightweight request
+// before any browser frame can issue navigation fetches. The request traverses
+// this transport, so it also waits for the transport's initial Wisp handshake.
+async function primeWispTransport(transport) {
+    if (typeof transport.init === "function") {
+        await transport.init();
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+
+    try {
+        const response = await transport.request(
+            new URL("https://www.google.com/generate_204"),
+            "GET",
+            null,
+            [],
+            controller.signal
+        );
+
+        try {
+            await response?.body?.cancel?.();
+        } catch {}
+
+        console.info("[StatSJ startup] Initial Wisp transport handshake completed.");
+    } catch (error) {
+        if (controller.signal.aborted) {
+            throw new Error("Initial Wisp transport handshake timed out after 12 seconds.");
+        }
+        throw new Error("Initial Wisp transport handshake failed: " +
+            String(error?.message || error));
+    } finally {
+        clearTimeout(timeout);
+    }
 }
 
 async function setupTransport(wispUrl) {
     if (!sharedScramjet) throw new Error("Scramjet Controller has not been initialized.");
     const transport = await createWispTransport(wispUrl);
     sharedScramjet.setTransport(transport);
+    await primeWispTransport(transport);
     console.info("[StatSJ transport] Libcurl transport configured:", wispUrl);
 }
 
@@ -687,8 +786,10 @@ async function getSharedScramjet(serviceWorker) {
         },
         scramjetConfig: defaultConfigDev
     });
+    sharedScramjet.setTransport(transport);
     await sharedScramjet.wait();
-    console.info("[StatSJ startup] Scramjet 2.x Controller ready:", {
+    await primeWispTransport(transport);
+    console.info("[StatSJ startup] Scramjet 2.x Controller and Wisp transport ready:", {
         controllerVersion: window.$scramjetController.VERSION,
         coreVersion: window.$scramjet.versionInfo?.version,
         prefix: sharedScramjet.prefix
@@ -1309,33 +1410,21 @@ function deleteCustomWisp(urlToDelete) {
 function checkServerHealth(url, element) {
     const dot = element.querySelector('.status-indicator');
     const text = element.querySelector('.ping-text');
-    const start = Date.now();
-    let settled = false;
-    let ws = null;
 
-    const finish = (ok) => {
-        if (settled) return;
-        settled = true;
+    // pingWispServer creates and closes a dedicated probe socket; the active
+    // browser transport is never touched by background status checks.
+    pingWispServer(url, 3000).then(result => {
+        if (!dot?.isConnected || !text?.isConnected) return;
+
         dot.classList.remove('status-success', 'status-error');
-        clearTimeout(timer);
-        try { ws && ws.close(); } catch {}
-        if (ok) {
+        if (result.success) {
             dot.classList.add('status-success');
-            text.textContent = `${Date.now() - start}ms`;
+            text.textContent = `${result.latency}ms`;
         } else {
             dot.classList.add('status-error');
             text.textContent = "Offline";
         }
-    };
-
-    const timer = setTimeout(() => finish(false), 3000);
-    try {
-        ws = new WebSocket(url);
-        ws.onopen = () => finish(true);
-        ws.onerror = () => finish(false);
-    } catch {
-        finish(false);
-    }
+    });
 }
 
 function setWisp(url) {
