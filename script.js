@@ -633,7 +633,7 @@ function isTransientInitializationError(error, seen = new Set()) {
     if (Number(error.code) === 35) return true;
 
     const message = String(error.message || error);
-    if (/\\bcode\\s*[:=]?\\s*35\\b/i.test(message)) return true;
+    if (/\bcode\s*[:=]?\s*35\b/i.test(message)) return true;
 
     return isTransientInitializationError(error.cause, seen) ||
         isTransientInitializationError(error.primaryError, seen);
