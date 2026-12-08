@@ -6,95 +6,6 @@ const FASTWARP_LAB_WISP = "wss://fastwisp-warp-lab.onrender.com/";
 const FASTWISP_WISP = "wss://fastwisp.onrender.com/wisp/";
 const WISPCLOUD_WISP = "wss://wispcloud.lucas0li0825.workers.dev/";
 
-const SITE_AUTH_URL = "https://site-auth.lucas0li0825.workers.dev";
-const SITE_AUTH_TOKEN_KEY = "staticsjSiteToken";
-
-async function siteAuthRequest(path, options = {}) {
-    const response = await fetch(SITE_AUTH_URL + path, {
-        ...options,
-        cache: "no-store"
-    });
-    let data = {};
-    try { data = await response.json(); } catch {}
-    if (!response.ok) {
-        throw new Error(data.error || `Site authentication returned HTTP ${response.status}.`);
-    }
-    return data;
-}
-
-async function isSiteTokenValid(token) {
-    try {
-        const result = await siteAuthRequest("/verify", {
-            method: "GET",
-            headers: { Authorization: `Bearer ${token}` }
-        });
-        return result.valid === true;
-    } catch {
-        return false;
-    }
-}
-
-async function ensureSiteUnlocked() {
-    const lock = document.getElementById("site-lock");
-    const app = document.getElementById("app");
-    const form = document.getElementById("site-lock-form");
-    const passwordInput = document.getElementById("site-lock-password");
-    const message = document.getElementById("site-lock-message");
-    const button = document.getElementById("site-lock-submit");
-    if (!lock || !app || !form || !passwordInput || !message || !button) {
-        throw new Error("The site password screen could not be initialized.");
-    }
-
-    app.hidden = true;
-    lock.hidden = false;
-
-    const unlock = () => {
-        passwordInput.value = "";
-        lock.hidden = true;
-        app.hidden = false;
-    };
-
-    const cachedToken = localStorage.getItem(SITE_AUTH_TOKEN_KEY);
-    if (cachedToken && await isSiteTokenValid(cachedToken)) {
-        unlock();
-        return true;
-    }
-    if (cachedToken) {
-        localStorage.removeItem(SITE_AUTH_TOKEN_KEY);
-        message.textContent = "Your saved session expired. Enter the site password again.";
-    }
-
-    return new Promise(resolve => {
-        form.addEventListener("submit", async event => {
-            event.preventDefault();
-            if (button.disabled) return;
-            button.disabled = true;
-            message.textContent = "Checking password…";
-            try {
-                const result = await siteAuthRequest("/login", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ password: passwordInput.value })
-                });
-                if (typeof result.token !== "string" || !await isSiteTokenValid(result.token)) {
-                    throw new Error("The authentication server returned an invalid session.");
-                }
-                localStorage.setItem(SITE_AUTH_TOKEN_KEY, result.token);
-                message.textContent = "";
-                unlock();
-                resolve(true);
-            } catch (error) {
-                message.textContent = error?.message || "Could not verify the password.";
-                passwordInput.focus();
-            } finally {
-                button.disabled = false;
-            }
-        });
-        passwordInput.focus();
-    });
-}
-
-
 const WISP_JS_WISP = "wss://wisp-js-zls4.onrender.com/wisp/";
 const WORKER_WISP = "wss://worker.lucas0li0825.workers.dev/wisp/";
 const MY_WISP_ALTERNATIVE = "wss://my-wisp-iy59.onrender.com/wisp/";
@@ -1516,8 +1427,6 @@ function waitForServiceWorkerControl(timeoutMs = 12000) {
 // =====================================================
 document.addEventListener('DOMContentLoaded', async function () {
     try {
-        if (!(await ensureSiteUnlocked())) return;
-
         // Wake Render in the background without overriding the selected relay.
         startRenderWakeup();
 
