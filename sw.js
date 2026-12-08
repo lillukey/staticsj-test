@@ -1,3 +1,5 @@
+const ENABLE_ADBLOCK = true;
+
 // Scramjet 2.x service worker, matching the official MercuryWorkshop demo.
 // The Controller worker owns proxy routing; keep this handler intentionally small.
 importScripts(
@@ -11,7 +13,356 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil((async () => {
+    await self.clients.claim();
+    if (ENABLE_ADBLOCK) {
+      await loadCachedAdBlockList();
+      // Start the remote refresh without holding activation open. The first
+      // proxied fetch also attaches this task to its lifetime as a fallback.
+      void refreshAdBlockListIfNeeded().catch(error => {
+        console.warn("[StatSJ adblock] Background list refresh failed:", error);
+      });
+    }
+  })());
+});
+
+// Built-in protection is available immediately, even when the remote list
+// has not been downloaded or the browser is offline.
+const BUILTIN_AD_BLOCK_DOMAINS = new Set([
+  "doubleclick.net",
+  "googlesyndication.com",
+  "googleadservices.com",
+  "google-analytics.com",
+  "googletagmanager.com",
+  "adnxs.com",
+  "criteo.com",
+  "taboola.com",
+  "outbrain.com",
+  "pubmatic.com",
+  "rubiconproject.com",
+  "openx.net",
+  "casalemedia.com",
+  "scorecardresearch.com",
+  "hotjar.com",
+  "sentry.io",
+  "connect.facebook.net",
+  "amazon-adsystem.com",
+  "adsrvr.org",
+  "moatads.com",
+  "quantserve.com",
+  "zedo.com",
+  "popads.net",
+  "propellerads.com"
+]);
+
+const ENABLED_AD_BLOCK_DOMAINS = new Set(BUILTIN_AD_BLOCK_DOMAINS);
+let remoteAdBlockDomains = new Set();
+let blockedRequestsCount = 0;
+
+const AD_BLOCKLIST_CACHE_NAME = "sw-adblock-cache";
+const AD_BLOCKLIST_CACHE_KEY =
+  new URL("__staticsj_adblock_domains__", self.registration.scope).href;
+const AD_BLOCKLIST_TTL_MS = 24 * 60 * 60 * 1000;
+const AD_BLOCKLIST_REMOTE_URL =
+  "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext";
+const AD_BLOCKLIST_REFRESH_RETRY_MS = 5 * 60 * 1000;
+const AD_BLOCKLIST_DOMAIN_PATTERN =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+const SCRAMJET_FRAME_PREFIX_PATH =
+  new URL("scramjet/", self.registration.scope).pathname;
+
+const AD_BLOCK_TRACKING_PATHS = [
+  "/pagead/",
+  "/adsbygoogle.js",
+  "/gtag/js",
+  "/fbevents.js",
+  "/analytics.js"
+];
+
+const AD_BLOCK_TRANSPARENT_GIF = new Uint8Array([
+  0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
+  0x01, 0x00, 0x01, 0x00,
+  0x80, 0x00, 0x00,
+  0xff, 0xff, 0xff, 0x00, 0x00, 0x00,
+  0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00,
+  0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+  0x00, 0x02, 0x02, 0x44, 0x01, 0x00,
+  0x3b
+]);
+
+let adBlockCacheLoadPromise = null;
+let adBlockRefreshPromise = null;
+let lastAdBlockRefreshAttemptAt = 0;
+
+function parseAdBlockDomainList(text) {
+  const domains = new Set();
+
+  for (const rawLine of String(text || "").split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith("!") ||
+        line.startsWith("[") || line.startsWith("@@")) {
+      continue;
+    }
+
+    // Support both hosts-file lists and common adblock domain rules.
+    let candidate;
+    if (line.startsWith("||")) {
+      candidate = line.slice(2).split(/[\/^$|]/, 1)[0];
+    } else {
+      line = line.split("#", 1)[0].trim();
+      if (!line) continue;
+      const fields = line.split(/\s+/);
+      const first = fields[0];
+      const isHostsAddress =
+        first === "0.0.0.0" || first === "127.0.0.1" ||
+        first === "::" || first === "::1";
+      candidate = fields.length > 1 && isHostsAddress ? fields[1] : first;
+    }
+
+    candidate = String(candidate || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^\*\./, "")
+      .replace(/^\./, "")
+      .replace(/\.$/, "");
+
+    if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+      try {
+        candidate = new URL(candidate).hostname.toLowerCase();
+      } catch {
+        continue;
+      }
+    }
+
+    if (AD_BLOCKLIST_DOMAIN_PATTERN.test(candidate)) {
+      domains.add(candidate);
+    }
+  }
+
+  return domains;
+}
+
+function replaceRemoteAdBlockDomains(nextDomains) {
+  for (const domain of remoteAdBlockDomains) {
+    if (!BUILTIN_AD_BLOCK_DOMAINS.has(domain)) {
+      ENABLED_AD_BLOCK_DOMAINS.delete(domain);
+    }
+  }
+
+  remoteAdBlockDomains = new Set(nextDomains);
+  for (const domain of remoteAdBlockDomains) {
+    ENABLED_AD_BLOCK_DOMAINS.add(domain);
+  }
+}
+
+async function loadCachedAdBlockList() {
+  if (!ENABLE_ADBLOCK) return;
+  if (adBlockCacheLoadPromise) return adBlockCacheLoadPromise;
+
+  adBlockCacheLoadPromise = (async () => {
+    try {
+      const cache = await caches.open(AD_BLOCKLIST_CACHE_NAME);
+      const cached = await cache.match(AD_BLOCKLIST_CACHE_KEY);
+      if (!cached) return;
+
+      const fetchedAt = Number(cached.headers.get("X-StatSJ-Fetched-At"));
+      const age = Date.now() - fetchedAt;
+      if (!Number.isFinite(fetchedAt) || fetchedAt <= 0 ||
+          age < 0 || age >= AD_BLOCKLIST_TTL_MS) {
+        await cache.delete(AD_BLOCKLIST_CACHE_KEY);
+        replaceRemoteAdBlockDomains(new Set());
+        return;
+      }
+
+      const domains = parseAdBlockDomainList(await cached.text());
+      if (domains.size >= 25) {
+        replaceRemoteAdBlockDomains(domains);
+        console.info("[StatSJ adblock] Loaded cached domains:", domains.size);
+      } else {
+        await cache.delete(AD_BLOCKLIST_CACHE_KEY);
+      }
+    } catch (error) {
+      console.warn("[StatSJ adblock] Could not load cached list:", error);
+    }
+  })();
+
+  return adBlockCacheLoadPromise;
+}
+
+async function refreshAdBlockListIfNeeded() {
+  if (!ENABLE_ADBLOCK) return;
+  await loadCachedAdBlockList();
+
+  if (adBlockRefreshPromise) return adBlockRefreshPromise;
+
+  const cache = await caches.open(AD_BLOCKLIST_CACHE_NAME);
+  const cached = await cache.match(AD_BLOCKLIST_CACHE_KEY);
+  if (cached) {
+    const fetchedAt = Number(cached.headers.get("X-StatSJ-Fetched-At"));
+    const age = Date.now() - fetchedAt;
+    if (Number.isFinite(fetchedAt) && fetchedAt > 0 &&
+        age >= 0 && age < AD_BLOCKLIST_TTL_MS) {
+      return;
+    }
+
+    await cache.delete(AD_BLOCKLIST_CACHE_KEY);
+    replaceRemoteAdBlockDomains(new Set());
+  }
+
+  if (Date.now() - lastAdBlockRefreshAttemptAt < AD_BLOCKLIST_REFRESH_RETRY_MS) {
+    return;
+  }
+  lastAdBlockRefreshAttemptAt = Date.now();
+
+  adBlockRefreshPromise = (async () => {
+    const response = await fetch(AD_BLOCKLIST_REMOTE_URL, {
+      method: "GET",
+      mode: "cors",
+      credentials: "omit",
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000)
+    });
+    if (!response.ok) {
+      throw new Error("Remote blocklist returned HTTP " + response.status);
+    }
+
+    const text = await response.text();
+    const domains = parseAdBlockDomainList(text);
+    if (domains.size < 25) {
+      throw new Error("Remote blocklist did not contain enough valid domains.");
+    }
+
+    const fetchedAt = Date.now();
+    await cache.put(AD_BLOCKLIST_CACHE_KEY, new Response(text, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "X-StatSJ-Fetched-At": String(fetchedAt)
+      }
+    }));
+
+    replaceRemoteAdBlockDomains(domains);
+    console.info("[StatSJ adblock] Refreshed remote domains:", domains.size);
+  })();
+
+  try {
+    await adBlockRefreshPromise;
+  } finally {
+    adBlockRefreshPromise = null;
+  }
+}
+
+function extractScramjetDestination(requestUrl) {
+  try {
+    const proxyUrl = new URL(requestUrl);
+    if (!proxyUrl.pathname.startsWith(SCRAMJET_FRAME_PREFIX_PATH)) return null;
+
+    // Scramjet 2.x URLs are:
+    // <prefix><controller-id>/<frame-id>/<encodeURIComponent(target URL)>.
+    // Its own query metadata is outside the encoded destination segment.
+    const suffix = proxyUrl.pathname.slice(SCRAMJET_FRAME_PREFIX_PATH.length);
+    const controllerSeparator = suffix.indexOf("/");
+    if (controllerSeparator < 1) return null;
+
+    const frameSeparator = suffix.indexOf("/", controllerSeparator + 1);
+    if (frameSeparator < 0) return null;
+
+    const encodedTarget = suffix.slice(frameSeparator + 1);
+    if (!encodedTarget) return null;
+
+    const decodedTarget = decodeURIComponent(encodedTarget);
+    const targetUrl = new URL(decodedTarget);
+    if (targetUrl.protocol !== "http:" && targetUrl.protocol !== "https:") {
+      return null;
+    }
+
+    return targetUrl;
+  } catch {
+    // Unknown/unsupported URL shapes are passed through to Scramjet unchanged.
+    return null;
+  }
+}
+
+function isBlockedAdDomain(hostname) {
+  let current = String(hostname || "").trim().toLowerCase().replace(/\.$/, "");
+  while (current) {
+    if (ENABLED_AD_BLOCK_DOMAINS.has(current)) return true;
+    const separator = current.indexOf(".");
+    if (separator < 0) break;
+    current = current.slice(separator + 1);
+  }
+  return false;
+}
+
+function isBlockedScramjetDestination(targetUrl) {
+  if (isBlockedAdDomain(targetUrl.hostname)) return true;
+
+  const targetPath = (targetUrl.pathname || "").toLowerCase();
+  return AD_BLOCK_TRACKING_PATHS.some(signature => targetPath.includes(signature));
+}
+
+function createAdBlockResponse(request) {
+  let body = "";
+  let contentType = "text/plain";
+
+  switch (request.destination) {
+    case "script":
+      body = "/* blocked */";
+      contentType = "application/javascript";
+      break;
+    case "image":
+      body = AD_BLOCK_TRANSPARENT_GIF;
+      contentType = "image/gif";
+      break;
+    case "style":
+    case "stylesheet":
+      body = "";
+      contentType = "text/css";
+      break;
+    default:
+      body = "";
+      contentType = "text/plain";
+      break;
+  }
+
+  return new Response(request.method.toUpperCase() === "HEAD" ? null : body, {
+    status: 200,
+    statusText: "OK",
+    headers: {
+      "Content-Type": contentType,
+      "Cache-Control": "no-store"
+    }
+  });
+}
+
+function getAdBlockStatsMessage() {
+  return {
+    type: "staticsj-adblock-stats",
+    enabled: ENABLE_ADBLOCK,
+    blockedRequestsCount
+  };
+}
+
+function recordBlockedAdRequest(event) {
+  blockedRequestsCount += 1;
+
+  // Also notify the requesting frame when it is still an active same-origin client.
+  const clientId = event.clientId || event.resultingClientId;
+  if (clientId) {
+    void self.clients.get(clientId).then(client => {
+      client?.postMessage(getAdBlockStatsMessage());
+    }).catch(() => {});
+  }
+}
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type !== "staticsj-adblock-stats-request") return;
+
+  const target = event.ports?.[0] || event.source;
+  if (target && typeof target.postMessage === "function") {
+    target.postMessage(getAdBlockStatsMessage());
+  }
 });
 
 const RETRYABLE_CURL_ERROR_CODES = new Set([28, 35, 52, 56]);
@@ -76,16 +427,55 @@ async function routeWithScramjetRetry(event) {
 }
 
 self.addEventListener("fetch", (event) => {
-  if (self.$scramjetController?.shouldRoute(event)) {
-    const request = event.request;
-    const method = request.method.toUpperCase();
-    const canRetry =
-      (method === "GET" || method === "HEAD") && !request.body;
+  const controller = self.$scramjetController;
+  if (!controller?.shouldRoute(event)) return;
 
+  const request = event.request;
+  const method = request.method.toUpperCase();
+  const canRetry =
+    (method === "GET" || method === "HEAD") && !request.body;
+
+  if (!ENABLE_ADBLOCK) {
     event.respondWith(
       canRetry
         ? routeWithScramjetRetry(event)
-        : self.$scramjetController.route(event)
+        : controller.route(event)
     );
+    return;
   }
+
+  // Refresh the remote list in the fetch event's background lifetime. This
+  // does not hold up respondWith(), and the built-in list is already active.
+  const cacheLoad = loadCachedAdBlockList();
+  event.waitUntil(cacheLoad.catch(error => {
+    console.warn("[StatSJ adblock] Cache load failed:", error);
+  }));
+  event.waitUntil(cacheLoad.then(() => refreshAdBlockListIfNeeded()).catch(error => {
+    console.warn("[StatSJ adblock] Background list refresh failed:", error);
+  }));
+
+  const targetUrl = extractScramjetDestination(request.url);
+
+  // Built-in domains and path signatures are checked synchronously before
+  // any call to the Scramjet router, so blocked requests use no Wisp socket.
+  if (targetUrl && isBlockedScramjetDestination(targetUrl)) {
+    recordBlockedAdRequest(event);
+    event.respondWith(Promise.resolve(createAdBlockResponse(request)));
+    return;
+  }
+
+  event.respondWith((async () => {
+    // On a restarted worker, hydrate the last fresh 24-hour cache before
+    // forwarding the request. The remote network refresh itself is not awaited.
+    await cacheLoad.catch(() => {});
+
+    if (targetUrl && isBlockedScramjetDestination(targetUrl)) {
+      recordBlockedAdRequest(event);
+      return createAdBlockResponse(request);
+    }
+
+    return canRetry
+      ? routeWithScramjetRetry(event)
+      : controller.route(event);
+  })());
 });
