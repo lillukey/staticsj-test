@@ -190,32 +190,32 @@ async function loadCachedAdBlockList() {
   return adBlockCacheLoadPromise;
 }
 
-async function refreshAdBlockListIfNeeded() {
-  if (!ENABLE_ADBLOCK) return;
-  await loadCachedAdBlockList();
-
+function refreshAdBlockListIfNeeded() {
+  if (!ENABLE_ADBLOCK) return Promise.resolve();
   if (adBlockRefreshPromise) return adBlockRefreshPromise;
 
-  const cache = await caches.open(AD_BLOCKLIST_CACHE_NAME);
-  const cached = await cache.match(AD_BLOCKLIST_CACHE_KEY);
-  if (cached) {
-    const fetchedAt = Number(cached.headers.get("X-StatSJ-Fetched-At"));
-    const age = Date.now() - fetchedAt;
-    if (Number.isFinite(fetchedAt) && fetchedAt > 0 &&
-        age >= 0 && age < AD_BLOCKLIST_TTL_MS) {
-      return;
+  adBlockRefreshPromise = (async () => {
+    await loadCachedAdBlockList();
+
+    const cache = await caches.open(AD_BLOCKLIST_CACHE_NAME);
+    const cached = await cache.match(AD_BLOCKLIST_CACHE_KEY);
+    if (cached) {
+      const fetchedAt = Number(cached.headers.get("X-StatSJ-Fetched-At"));
+      const age = Date.now() - fetchedAt;
+      if (Number.isFinite(fetchedAt) && fetchedAt > 0 &&
+          age >= 0 && age < AD_BLOCKLIST_TTL_MS) {
+        return;
+      }
+
+      await cache.delete(AD_BLOCKLIST_CACHE_KEY);
+      replaceRemoteAdBlockDomains(new Set());
     }
 
-    await cache.delete(AD_BLOCKLIST_CACHE_KEY);
-    replaceRemoteAdBlockDomains(new Set());
-  }
+    if (Date.now() - lastAdBlockRefreshAttemptAt < AD_BLOCKLIST_REFRESH_RETRY_MS) {
+      return;
+    }
+    lastAdBlockRefreshAttemptAt = Date.now();
 
-  if (Date.now() - lastAdBlockRefreshAttemptAt < AD_BLOCKLIST_REFRESH_RETRY_MS) {
-    return;
-  }
-  lastAdBlockRefreshAttemptAt = Date.now();
-
-  adBlockRefreshPromise = (async () => {
     const response = await fetch(AD_BLOCKLIST_REMOTE_URL, {
       method: "GET",
       mode: "cors",
@@ -244,15 +244,12 @@ async function refreshAdBlockListIfNeeded() {
 
     replaceRemoteAdBlockDomains(domains);
     console.info("[StatSJ adblock] Refreshed remote domains:", domains.size);
-  })();
-
-  try {
-    await adBlockRefreshPromise;
-  } finally {
+  })().finally(() => {
     adBlockRefreshPromise = null;
-  }
-}
+  });
 
+  return adBlockRefreshPromise;
+}
 function extractScramjetDestination(requestUrl) {
   try {
     const proxyUrl = new URL(requestUrl);
