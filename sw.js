@@ -16,14 +16,14 @@ self.addEventListener("activate", (event) => {
 
 function isRetryableScramjetError(error, seen = new Set()) {
   if (!error || (typeof error !== "object" && typeof error !== "string")) {
-    return /error\\s+code\\s*[:=]?\\s*35|SSL connect error/i.test(String(error));
+    return /error\s+code\s*[:=]?\s*35|SSL connect error/i.test(String(error));
   }
 
   if (seen.has(error)) return false;
   seen.add(error);
 
   if (error.code === 35) return true;
-  if (/error\\s+code\\s*[:=]?\\s*35|SSL connect error/i.test(
+  if (/error\s+code\s*[:=]?\s*35|SSL connect error/i.test(
     String(error.message || error)
   )) {
     return true;
@@ -47,7 +47,7 @@ async function routeWithScramjetRetry(event) {
       if (canRetry && response.status === 500) {
         try {
           const responseText = await response.clone().text();
-          hasTransientResponseError = /error\\s+code\\s*[:=]?\\s*35/i.test(responseText);
+          hasTransientResponseError = /error\s+code\s*[:=]?\s*35/i.test(responseText);
         } catch {
           // If the diagnostic body cannot be read, preserve the original response.
         }
