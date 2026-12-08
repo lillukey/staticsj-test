@@ -249,7 +249,10 @@ input.bar::placeholder{color:var(--muted)}
 }
 .wisp-connection-notice.connecting { border-left: 4px solid #1a73e8; }
 .wisp-connection-notice.connected { border-left: 4px solid #188038; }
-.wisp-connection-notice.failed { border-left: 4px solid #d93025; }
+.wisp-connection-notice.failed {
+    border-left: 4px solid #d93025;
+    flex-wrap: wrap;
+}
 .wisp-connection-icon {
     display: grid;
     flex: 0 0 23px;
@@ -271,6 +274,10 @@ input.bar::placeholder{color:var(--muted)}
 .wisp-connection-notice.failed .wisp-connection-icon {
     background: #fce8e6;
     color: #d93025;
+}
+.wisp-connection-actions {
+    flex-basis: 100%;
+    margin-left: 34px;
 }
 .wisp-connection-copy {
     display: flex;

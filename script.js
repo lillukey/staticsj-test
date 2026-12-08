@@ -365,6 +365,7 @@ async function switchFromAnuraToWarpLab(reason) {
     if (getSavedWispUrl() !== ANURA_WISP) return false;
     if (anuraBackupCheckPromise) return anuraBackupCheckPromise;
 
+    const beganBeforeInitialConnection = !initialWispHandshakeSucceeded;
     anuraBackupCheckPromise = (async () => {
         if (!sharedScramjetReady) {
             showWispConnectionNotice(
@@ -383,6 +384,10 @@ async function switchFromAnuraToWarpLab(reason) {
         const backup = await pingWispServer(FASTWARP_LAB_WISP, 65000);
         if (!backup.success) {
             console.warn("[StatSJ auto-switch] Anura is unavailable and FastWARP Lab did not pass its WebSocket check.", reason);
+            return false;
+        }
+        if (beganBeforeInitialConnection && initialWispHandshakeSucceeded) {
+            console.info("[StatSJ auto-switch] Keeping Anura because its real transport connected during the backup check.");
             return false;
         }
 
@@ -462,6 +467,7 @@ function startAnuraHealthMonitor() {
 // =====================================================
 let sharedScramjet = null;   // Scramjet 2.x Controller shared by browser tabs
 let sharedScramjetReady = false;
+let initialWispHandshakeSucceeded = false;
 let LibcurlClient = null;
 let FallbackLibcurlClient = null;
 let swRegistration = null;
@@ -1707,6 +1713,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         // The controller and its initial Wisp handshake must finish before
         // the first frame is allowed to navigate.
         await getSharedScramjet(controllingWorker);
+        initialWispHandshakeSucceeded = true;
         console.info("[StatSJ startup] Scramjet 2.x transport ready.");
 
         swRegistration.update().catch(error =>
