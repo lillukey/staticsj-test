@@ -225,7 +225,7 @@ input.bar::placeholder{color:var(--muted)}
     border-top-color: #1a73e8;
     background: #fff;
 }
-.wisp-connection-icon.is-spinning { animation: stat-sj-spin .8s linear infinite; }
+.wisp-connection-icon.is-spinning { animation: spin .8s linear infinite; }
 .wisp-connection-notice.failed .wisp-connection-icon {
     background: #fce8e6;
     color: #d93025;
