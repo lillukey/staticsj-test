@@ -37,6 +37,7 @@ const LIBCURL_MODULE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/libcur
 const SCRAMJET_CORE_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet@2.1.0/dist/scramjet.js";
 const SCRAMJET_WASM_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet@2.1.0/dist/scramjet.wasm";
 const SCRAMJET_INJECT_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/scramjet-controller@0.1.0/dist/controller.inject.js";
+const SERVICE_WORKER_SCRIPT = "sw.js?v=20261208-startup01";
 
 // Destination routing decisions survive transport recreation and page reloads.
 // Cache is hostname-based because the same host generally has the same relay reachability.
@@ -198,6 +199,83 @@ const notify = (type, title, message) => {
     }
 };
 
+let wispConnectionNoticeTimer = null;
+let wispConnectionNoticeRemoveTimer = null;
+
+function getWispServerName(url) {
+    const known = getAllWispServers().find(server => server.url === url);
+    if (known) return known.name;
+    try { return new URL(url).host; }
+    catch { return "selected server"; }
+}
+
+function showWispConnectionNotice(state, url, detail = "") {
+    clearTimeout(wispConnectionNoticeTimer);
+    clearTimeout(wispConnectionNoticeRemoveTimer);
+
+    let notice = document.getElementById("wisp-connection-notice");
+    if (!notice) {
+        notice = document.createElement("div");
+        notice.id = "wisp-connection-notice";
+        notice.setAttribute("role", "status");
+        notice.setAttribute("aria-live", "polite");
+        document.body.appendChild(notice);
+    }
+
+    notice.className = "wisp-connection-notice " + state;
+    const serverName = getWispServerName(url);
+    const icon = document.createElement("span");
+    icon.className = "wisp-connection-icon";
+    const copy = document.createElement("div");
+    copy.className = "wisp-connection-copy";
+    const title = document.createElement("strong");
+    const message = document.createElement("span");
+    message.className = "wisp-connection-message";
+
+    if (state === "connected") {
+        icon.textContent = "✓";
+        title.textContent = "Connected to " + serverName;
+        message.textContent = "Your proxy connection is ready.";
+    } else if (state === "failed") {
+        icon.textContent = "!";
+        title.textContent = "Not connected to " + serverName;
+        message.textContent = String(detail ||
+            "The browser is open, but proxied pages cannot load until a server connects.").slice(0, 240);
+    } else {
+        icon.classList.add("is-spinning");
+        title.textContent = "Connecting to " + serverName;
+        message.textContent = String(detail || "Establishing the proxy connection…").slice(0, 240);
+    }
+
+    copy.append(title, message);
+    notice.replaceChildren(icon, copy);
+
+    if (state === "failed") {
+        const actions = document.createElement("div");
+        actions.className = "wisp-connection-actions";
+
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.textContent = "Retry";
+        retry.addEventListener("click", () => location.reload());
+
+        const settings = document.createElement("button");
+        settings.type = "button";
+        settings.textContent = "Server settings";
+        settings.addEventListener("click", () => openSettings());
+
+        actions.append(retry, settings);
+        notice.appendChild(actions);
+    }
+
+    if (state === "connected") {
+        wispConnectionNoticeTimer = setTimeout(() => {
+            notice.classList.add("is-hiding");
+            wispConnectionNoticeRemoveTimer = setTimeout(() => notice.remove(), 260);
+        }, 2200);
+    }
+}
+
 // =====================================================
 // PROACTIVE SERVER HEALTH CHECKING
 // =====================================================
@@ -280,24 +358,47 @@ async function findBestWispServer(servers, currentUrl) {
 
 // The new primary pair is deliberately one-way and uses two independent transports:
 // Anura is preferred; if it is unavailable, select FastWARP Lab. Never auto-failback.
+let anuraBackupCheckPromise = null;
+
 async function switchFromAnuraToWarpLab(reason) {
     if (localStorage.getItem('wispAutoswitch') === 'false') return false;
     if (getSavedWispUrl() !== ANURA_WISP) return false;
+    if (anuraBackupCheckPromise) return anuraBackupCheckPromise;
 
-    // Render may need time to wake from sleep; allow the same window as the
-    // background warm-up request rather than falsely rejecting a cold backup.
-    const backup = await pingWispServer(FASTWARP_LAB_WISP, 65000);
-    if (!backup.success) {
-        console.warn("[StatSJ auto-switch] Anura is unavailable and FastWARP Lab did not pass its WebSocket check.", reason);
-        return false;
+    anuraBackupCheckPromise = (async () => {
+        if (!sharedScramjetReady) {
+            showWispConnectionNotice(
+                "connecting",
+                FASTWARP_LAB_WISP,
+                "Anura did not respond. Checking the separate FastWARP Lab backup…"
+            );
+            updateStartupPlaceholder(
+                "Checking backup server",
+                "Anura did not respond. StatSJ is checking FastWARP Lab while keeping the browser interface available."
+            );
+        }
+
+        // Render may need time to wake from sleep; do this in the background
+        // so the browser interface is never held back by the backup probe.
+        const backup = await pingWispServer(FASTWARP_LAB_WISP, 65000);
+        if (!backup.success) {
+            console.warn("[StatSJ auto-switch] Anura is unavailable and FastWARP Lab did not pass its WebSocket check.", reason);
+            return false;
+        }
+
+        localStorage.setItem("proxServer", FASTWARP_LAB_WISP);
+        localStorage.removeItem("wispManualSelection");
+        console.warn("[StatSJ auto-switch] Anura unavailable; switching to standalone FastWARP Lab. No automatic failback.", reason);
+        notify('warning', 'Switched to FastWARP Lab', 'Anura is unavailable. Using the separate FastWARP Lab server.');
+        location.reload();
+        return true;
+    })();
+
+    try {
+        return await anuraBackupCheckPromise;
+    } finally {
+        anuraBackupCheckPromise = null;
     }
-
-    localStorage.setItem("proxServer", FASTWARP_LAB_WISP);
-    localStorage.removeItem("wispManualSelection");
-    console.warn("[StatSJ auto-switch] Anura unavailable; switching to standalone FastWARP Lab. No automatic failback.", reason);
-    notify('warning', 'Switched to FastWARP Lab', 'Anura is unavailable. Using the separate FastWARP Lab server.');
-    location.reload();
-    return true;
 }
 
 // Check Anura at startup. Other selectable servers, including the older pairs,
@@ -315,7 +416,9 @@ async function initializeWithBestServer() {
         return;
     }
 
-    await switchFromAnuraToWarpLab("Anura failed its startup WebSocket health check");
+    console.warn("[StatSJ startup] Anura did not respond; checking FastWARP Lab in the background.");
+    void switchFromAnuraToWarpLab("Anura failed its startup WebSocket health check")
+        .catch(error => console.warn("[StatSJ auto-switch] Backup check failed:", error));
 }
 
 // Monitor only Anura while it is selected. Two consecutive failures avoid
@@ -358,6 +461,7 @@ function startAnuraHealthMonitor() {
 // BROWSER STATE
 // =====================================================
 let sharedScramjet = null;   // Scramjet 2.x Controller shared by browser tabs
+let sharedScramjetReady = false;
 let LibcurlClient = null;
 let FallbackLibcurlClient = null;
 let swRegistration = null;
@@ -788,6 +892,7 @@ async function getSharedScramjet(serviceWorker) {
     });
     sharedScramjet.setTransport(transport);
     await sharedScramjet.wait();
+    sharedScramjetReady = true;
     await primeWispTransport(transport);
     console.info("[StatSJ startup] Scramjet 2.x Controller and Wisp transport ready:", {
         controllerVersion: window.$scramjetController.VERSION,
@@ -870,6 +975,36 @@ function handleFullscreenEscape(event) {
 // =====================================================
 // INITIALIZATION
 // =====================================================
+function updateStartupPlaceholder(title, message, failed = false) {
+    const placeholder = document.getElementById("startup-placeholder");
+    if (!placeholder) return;
+
+    const heading = document.getElementById("startup-placeholder-title");
+    const detail = document.getElementById("startup-placeholder-message");
+    const spinner = document.getElementById("startup-spinner");
+    const actions = document.getElementById("startup-placeholder-actions");
+
+    if (heading) heading.textContent = title;
+    if (detail) detail.textContent = message;
+    if (spinner) spinner.style.display = failed ? "none" : "block";
+    if (!actions) return;
+
+    actions.replaceChildren();
+    if (failed) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.textContent = "Retry connection";
+        retry.addEventListener("click", () => location.reload());
+
+        const settings = document.createElement("button");
+        settings.type = "button";
+        settings.textContent = "Server settings";
+        settings.addEventListener("click", () => openSettings());
+
+        actions.append(retry, settings);
+    }
+}
+
 async function initializeBrowser() {
     const root = document.getElementById("app");
     root.innerHTML = `
@@ -889,6 +1024,14 @@ async function initializeBrowser() {
             </div>
             <div class="loading-bar-container"><div class="loading-bar" id="loading-bar"></div></div>
             <div class="iframe-container" id="iframe-container">
+                <div id="startup-placeholder" class="startup-placeholder" role="status" aria-live="polite">
+                    <div class="startup-placeholder-card">
+                        <div class="startup-spinner" id="startup-spinner"></div>
+                        <h1 id="startup-placeholder-title">Starting StatSJ</h1>
+                        <p id="startup-placeholder-message">Connecting to your selected proxy server…</p>
+                        <div id="startup-placeholder-actions" class="startup-placeholder-actions"></div>
+                    </div>
+                </div>
                 <div id="error" class="message-container" style="display: none;">
                     <div class="message-content">
                         <h1>Page is taking too long</h1>
@@ -906,6 +1049,7 @@ async function initializeBrowser() {
         reloadBtn: document.getElementById('reload-btn'),
         addrBar: document.getElementById('address-bar'),
     };
+    elements.addrBar.disabled = true;
 
     elements.backBtn.onclick = () => getActiveTab()?.frame.back();
     elements.fwdBtn.onclick = () => getActiveTab()?.frame.forward();
@@ -967,8 +1111,6 @@ async function initializeBrowser() {
         }
     });
 
-    createTab(true);
-    checkHashParameters();
 }
 
 // =====================================================
@@ -1072,6 +1214,9 @@ function createTab(makeActive = true) {
     });
 
     tabs.push(tab);
+    document.getElementById("startup-placeholder")?.remove();
+    const addressBar = document.getElementById("address-bar");
+    if (addressBar) addressBar.disabled = false;
     document.getElementById("iframe-container").appendChild(frame.frame);
     loadNewTabDocument(tab, frame);
     if (makeActive) switchTab(tab.id);
@@ -1478,7 +1623,7 @@ async function checkHashParameters() {
 // SERVICE WORKER CONTROL
 // =====================================================
 function waitForServiceWorkerControl(timeoutMs = 12000) {
-    const expectedScript = new URL(getBasePath() + "sw.js?v=20261201-06", location.href).href;
+    const expectedScript = new URL(getBasePath() + SERVICE_WORKER_SCRIPT, location.href).href;
     const isExpectedWorker = worker => worker?.scriptURL === expectedScript;
     if (isExpectedWorker(navigator.serviceWorker.controller)) {
         return Promise.resolve(navigator.serviceWorker.controller);
@@ -1515,10 +1660,21 @@ function waitForServiceWorkerControl(timeoutMs = 12000) {
 // MAIN INITIALIZATION
 // =====================================================
 document.addEventListener('DOMContentLoaded', async function () {
-    try {
-        // Wake Render in the background without overriding the selected relay.
-        startRenderWakeup();
+    // Render the browser shell synchronously. Server checks and transport setup
+    // must never leave #app empty while the selected Wisp relay is starting.
+    initializeBrowser();
 
+    const initiallySelectedWisp = getSavedWispUrl();
+    showWispConnectionNotice("connecting", initiallySelectedWisp);
+    updateStartupPlaceholder(
+        "Starting StatSJ",
+        "Connecting to " + getWispServerName(initiallySelectedWisp) + ". The browser interface is ready while the proxy starts."
+    );
+
+    // Wake Render and check Anura without waiting for the long backup wake-up.
+    startRenderWakeup();
+
+    try {
         await initializeWithBestServer();
         startAnuraHealthMonitor();
 
@@ -1526,13 +1682,14 @@ document.addEventListener('DOMContentLoaded', async function () {
             throw new Error("This browser does not support service workers, which are required for proxied pages.");
         }
 
-        // Register and activate the worker BEFORE creating any Scramjet frames.
+        // Register the current version and wait until this exact worker controls
+        // the page before allowing any Scramjet frames to be created.
         swRegistration = await navigator.serviceWorker.register(
-            getBasePath() + "sw.js?v=20261201-06",
+            getBasePath() + SERVICE_WORKER_SCRIPT,
             { scope: getBasePath(), updateViaCache: "none" }
         );
 
-        const readyRegistration = await Promise.race([
+        await Promise.race([
             navigator.serviceWorker.ready,
             new Promise((_, reject) => setTimeout(
                 () => reject(new Error("Service worker activation timed out after 12 seconds.")),
@@ -1547,7 +1704,8 @@ document.addEventListener('DOMContentLoaded', async function () {
             scope: swRegistration.scope
         });
 
-        // Initialize the official Scramjet 2.x Controller against the active worker.
+        // The controller and its initial Wisp handshake must finish before
+        // the first frame is allowed to navigate.
         await getSharedScramjet(controllingWorker);
         console.info("[StatSJ startup] Scramjet 2.x transport ready.");
 
@@ -1555,27 +1713,37 @@ document.addEventListener('DOMContentLoaded', async function () {
             console.warn("Service worker update check failed:", error)
         );
 
-        await initializeBrowser();
+        if (tabs.length === 0) createTab(true);
+        checkHashParameters();
+        showWispConnectionNotice("connected", getSavedWispUrl());
     } catch (err) {
         console.error("[StatSJ startup] Initialization failed:", err);
-        const root = document.getElementById("app");
-        if (root) {
-            root.replaceChildren();
-            const panel = document.createElement("section");
-            panel.setAttribute("role", "alert");
-            panel.style.cssText = "max-width:600px;margin:10vh auto;padding:24px;font:14px/1.6 system-ui,sans-serif;color:#202124;background:#fff;border:1px solid #dadce0;border-radius:12px";
-            const heading = document.createElement("h1");
-            heading.textContent = "The browser couldn't start";
-            heading.style.cssText = "margin:0 0 8px;font-size:20px";
-            const detail = document.createElement("pre");
-            detail.textContent = String(err?.message ?? err ?? "An unknown initialization error occurred.");
-            detail.style.cssText = "margin:0 0 16px;color:#5f6368;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 monospace";
-            const retry = document.createElement("button");
-            retry.textContent = "Reload";
-            retry.style.cssText = "padding:9px 16px;border:1px solid #dadce0;border-radius:20px;background:#fff;cursor:pointer";
-            retry.onclick = () => location.reload();
-            panel.append(heading, detail, retry);
-            root.append(panel);
+
+        // If Scramjet initialized but Wisp did not, still show the local start
+        // page and browser controls instead of replacing the whole app with an error.
+        if (sharedScramjetReady && tabs.length === 0) {
+            try {
+                createTab(true);
+                checkHashParameters();
+            } catch (frameError) {
+                console.error("[StatSJ startup] Could not create the local start tab:", frameError);
+            }
         }
+
+        if (tabs.length === 0) {
+            updateStartupPlaceholder(
+                "Proxy not connected",
+                "The browser interface is ready, but StatSJ could not connect to " +
+                    getWispServerName(getSavedWispUrl()) + ". " +
+                    String(err?.message ?? err ?? "An unknown startup error occurred."),
+                true
+            );
+        }
+
+        showWispConnectionNotice(
+            "failed",
+            getSavedWispUrl(),
+            String(err?.message ?? err ?? "An unknown startup error occurred.")
+        );
     }
 });
