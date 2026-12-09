@@ -730,60 +730,8 @@ class WispFailoverTransport {
     }
 }
 
-function isTransientInitializationError(error, seen = new Set()) {
-    if (!error || (typeof error !== "object" && typeof error !== "function") || seen.has(error)) {
-        return false;
-    }
-    seen.add(error);
-
-    if (Number(error.code) === 35) return true;
-
-    const message = String(error.message || error);
-    if (/\bcode\s*[:=]?\s*35\b/i.test(message)) return true;
-
-    return isTransientInitializationError(error.cause, seen) ||
-        isTransientInitializationError(error.primaryError, seen);
-}
-
-// Keep the single retry at the transport boundary so it covers direct and
-// failover transports without duplicating retry behavior in navigation code.
-function withTransientInitializationRetry(client) {
-    return {
-        get ready() {
-            return Boolean(client.ready);
-        },
-        get fallbackUrl() {
-            return client.fallbackUrl;
-        },
-        init(...args) {
-            return client.init(...args);
-        },
-        meta(...args) {
-            return client.meta(...args);
-        },
-        async request(...args) {
-            try {
-                return await client.request(...args);
-            } catch (error) {
-                const signal = args[4];
-                if (!isTransientInitializationError(error) || signal?.aborted) {
-                    throw error;
-                }
-
-                console.warn("[StatSJ transport] Initial curl error 35; retrying once after 150ms.");
-                await new Promise(resolve => setTimeout(resolve, 150));
-                if (signal?.aborted) {
-                    throw new DOMException("The operation was aborted.", "AbortError");
-                }
-
-                return client.request(...args);
-            }
-        },
-        connect(...args) {
-            return client.connect(...args);
-        }
-    };
-}
+// Retry transient request failures only in sw.js. Keeping one retry owner
+// prevents transport-level retries from multiplying service-worker retries.
 
 async function createWispTransport(wispUrl) {
     const normalizedUrl = normalizeWispUrl(wispUrl);
@@ -792,22 +740,18 @@ async function createWispTransport(wispUrl) {
     const primaryUrl = normalizedUrl;
     const primary = new Client({ wisp: primaryUrl });
 
-    // Each selectable pair has an explicit primary and backup. Keep Anura as
-    // a direct connection because it has already proven reliable in testing.
+    // The service worker owns transient GET/HEAD retries. Keep transport-level
+    // failover only for the explicitly paired legacy server options.
     if (normalizedUrl === FASTWARP_LAB_WISP) {
-        return withTransientInitializationRetry(primary);
+        return primary;
     }
     if (normalizedUrl === FASTWISP_WISP) {
-        return withTransientInitializationRetry(
-            new WispFailoverTransport(primary, FASTWISP_WISP, cloudUrl)
-        );
+        return new WispFailoverTransport(primary, FASTWISP_WISP, cloudUrl);
     }
     if (normalizedUrl === WISP_JS_WISP) {
-        return withTransientInitializationRetry(
-            new WispFailoverTransport(primary, WISP_JS_WISP, WORKER_WISP)
-        );
+        return new WispFailoverTransport(primary, WISP_JS_WISP, WORKER_WISP);
     }
-    return withTransientInitializationRetry(primary);
+    return primary;
 }
 
 // Initialize the selected Libcurl client before browser frames issue navigation
