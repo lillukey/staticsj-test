@@ -419,7 +419,10 @@ async function routeWithScramjetRetry(event) {
     }
 
     retries += 1;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    console.warn(
+      `[StatSJ retry] Transient navigation failure; retrying request ${retries}/2.`
+    );
+    await new Promise((resolve) => setTimeout(resolve, retries === 1 ? 200 : 500));
   }
 }
 
