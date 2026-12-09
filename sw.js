@@ -393,6 +393,7 @@ async function routeWithScramjetRetry(event) {
   const method = request.method.toUpperCase();
   const canRetry =
     (method === "GET" || method === "HEAD") && !request.body;
+  const retryTarget = extractScramjetDestination(request.url)?.href || request.url;
   let retries = 0;
 
   while (true) {
@@ -420,7 +421,7 @@ async function routeWithScramjetRetry(event) {
 
     retries += 1;
     console.warn(
-      `[StatSJ retry] Transient navigation failure; retrying request ${retries}/2.`
+      `[StatSJ retry] Transient navigation failure for ${retryTarget}; retrying request ${retries}/2.`
     );
     await new Promise((resolve) => setTimeout(resolve, retries === 1 ? 200 : 500));
   }
