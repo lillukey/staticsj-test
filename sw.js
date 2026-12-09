@@ -64,7 +64,7 @@ const AD_BLOCKLIST_CACHE_KEY =
   new URL("__staticsj_adblock_domains__", self.registration.scope).href;
 const AD_BLOCKLIST_TTL_MS = 24 * 60 * 60 * 1000;
 const AD_BLOCKLIST_REMOTE_URL =
-  "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext";
+  "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts";
 const AD_BLOCKLIST_REFRESH_RETRY_MS = 5 * 60 * 1000;
 const AD_BLOCKLIST_DOMAIN_PATTERN =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
