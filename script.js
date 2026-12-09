@@ -1020,7 +1020,12 @@ async function initializeBrowser() {
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('keydown', handleFullscreenEscape);
 
-    elements.addrBar.onkeyup = (e) => e.key === 'Enter' && handleSubmit();
+    elements.addrBar.onkeydown = (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        e.stopPropagation();
+        handleSubmit();
+    };
     elements.addrBar.onfocus = () => elements.addrBar.select();
 
     // The initial New Tab view is ordinary page DOM, not a Scramjet frame.
@@ -1348,6 +1353,14 @@ function handleSubmit(url) {
 
     let input = (url ?? document.getElementById("address-bar").value).trim();
     if (!input) return;
+
+    // Ignore a duplicate submission for the same tab during rapid Enter/form events.
+    const submittedAt = Date.now();
+    if (handleSubmit.lastSubmission?.tabId === tab.id &&
+        submittedAt - handleSubmit.lastSubmission.at < 350) {
+        return;
+    }
+    handleSubmit.lastSubmission = { tabId: tab.id, at: submittedAt };
 
     if (!/^https?:\/\//i.test(input)) {
         input = input.includes('.') && !input.includes(' ')
