@@ -338,8 +338,7 @@ async function findBestWispServer(servers, currentUrl) {
     return currentUrl || servers[0]?.url;
 }
 
-// The new primary pair is deliberately one-way and uses two independent transports:
-// Anura is preferred; if it is unavailable, select FastWARP Lab. Never auto-failback.
+// Anura is preferred; if it is unavailable, select Render Wisp. Never auto-failback.
 let anuraBackupCheckPromise = null;
 
 async function switchFromAnuraToWarpLab(reason) {
@@ -399,7 +398,7 @@ async function initializeWithBestServer() {
         return;
     }
 
-    console.warn("[StatSJ startup] Anura did not respond; checking FastWARP Lab in the background.");
+    console.warn("[StatSJ startup] Anura did not respond; checking Render Wisp in the background.");
     void switchFromAnuraToWarpLab("Anura failed its startup WebSocket health check")
         .catch(error => console.warn("[StatSJ auto-switch] Backup check failed:", error));
 }
